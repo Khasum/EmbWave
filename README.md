@@ -4,13 +4,13 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.1 · M5 进程与历史** 支持同时监控多台 Linux 设备。可按名称、PID、用户和状态查找进程，固定某次运行，回看 CPU、常驻内存和线程数。普通进程保留最近 60 秒，选中、固定或加入仪表盘的进程可积累至 10 分钟。进程退出后有 60 秒可查看末值与历史。同名重启或 PID 复用会产生独立记录。M5 使用两套 WSL2 x86_64 发行版联调，Jetson AGX Orin 硬件验证记录来自 M3。
+**V0.1 · M6 自定义仪表盘** 支持同时监控多台 Linux 设备。从指标库拖入网卡、整机、分核、内存或进程指标，在一个工作区里叠加多台设备的曲线。图表可以移动、缩放、放大查看，也可以调整颜色、量程和时间窗。布局保存到本机，重开后可继续使用。M6 使用两套 WSL2 x86_64 发行版联调，Jetson AGX Orin 硬件验证记录来自 M3。
 
-[M5 进程排查与验证](docs/m5-processes.md) · [M4 多设备监控](docs/m4-fleet.md) · [M3 SSH 连接与 Orin 记录](docs/m3-ssh.md) · [采集器构建与预览](collector/README.md) · [M2 双架构验证](docs/m2-validation.md) · [快照协议](protocol/snapshot.proto)
+[M6 仪表盘指南与验证](docs/m6-dashboards.md) · [M5 进程排查与验证](docs/m5-processes.md) · [M4 多设备监控](docs/m4-fleet.md) · [M3 SSH 连接与 Orin 记录](docs/m3-ssh.md) · [采集器构建与预览](collector/README.md) · [M2 双架构验证](docs/m2-validation.md) · [快照协议](protocol/snapshot.proto)
 
 ## 连接 Linux 设备
 
-1. 启动本地试用目录下的 `dist\EmbWave-M5\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+1. 启动本地试用目录下的 `dist\EmbWave-M6\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
 2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
 3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
@@ -20,18 +20,19 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 ## 离线演示
 
-![EmbWave M5 进程管理，Qt 演示数据运行截图](docs/m5/processes.png)
+![EmbWave M6 自定义仪表盘，Qt 演示数据运行截图](docs/m6/edit.png)
 
-[多设备总览](docs/m4/overview.png) · [ADC 联调仪表盘](docs/m1/dashboard.png) · [仪表盘编辑](docs/m1/edit.png) · [浅色主题](docs/m1/light.png) · [V0.1 设计与验收计划](docs/v0.1.md)
+[多设备总览](docs/m4/overview.png) · [进程管理](docs/m5/processes.png) · [ADC 联调仪表盘](docs/m6/dashboard.png) · [浅色主题](docs/m6/light.png) · [V0.1 设计与验收计划](docs/v0.1.md)
 
 ### 试用
 
-上方为 M5 离线截图。切换演示与实机模式会重置页面布局。实机会话在演示模式下继续采集，若需停止可使用 **设备 → 断开全部 SSH 连接**。
+上方为 M6 离线截图。演示与实机分别保存工作区，切换时各自恢复。实机会话在演示模式下继续采集，若需停止可使用 **设备 → 断开全部 SSH 连接**。
 
 1. 打开 **ADC 转发联调** 工作区。观察 Orin-01 的发送速率与 Linux-PC 的接收速率。初始曲线在约 20 秒前有一次从约 375 MB/s 降到约 288 MB/s 的波动。对照下方 `adc_forwarder` 的 CPU 峰值，悬停查看具体读数。该场景用于练习时间对照，无法据此判断真实故障原因。
 2. 选择 **Orin-01 → 进程**，搜索 `2750`。从启动起约 5 秒时，新的 `adc_test` 会复用旧 PID，再过约 12 秒退出。固定某个进程实例可在筛选列表时继续观察它。退出后的历史保留 60 秒。
-3. 在进程页选择运行中的进程，点击 **添加到仪表盘**。编辑图表名称、收发端和进程来源，交换左右两张图后点击 **应用** 或 **取消**。两个工作区独立，布局修改只在当前会话生效。
-4. 使用左下角的 **断开** 和 **重连** 模拟采样中断。其他设备继续刷新，缺失时间段在曲线上留空。点击 **暂停显示** 可冻结画面，后台模拟采样继续，恢复显示后回到最新快照。
+3. 按 **Ctrl+3 → ＋ 新建**，输入工作区名。从左侧指标库把 Orin-01 的 eth0 TX 拖到空白处，再把 Linux-PC 的 eth0 RX 拖到同一张图。拖动标题移动，拖动右下角缩放。在右侧设置图表标题、曲线颜色与范围，点击 **保存布局** 或按 **Ctrl+S**。
+4. 在进程页选择运行中的实例，点击 **添加到仪表盘** 或旁边的下拉按钮，选择工作区和指标。手动绑定的进程在 PID 复用时保留原身份，需要重新指定来源。普通进程保留最近 60 秒，选中、固定或加入仪表盘的进程可积累至 10 分钟，退出后可回看 60 秒。
+5. 使用左下角的 **断开** 和 **重连** 模拟采样中断。其他设备继续刷新，缺失时间段在曲线上留空。点击 **暂停显示** 可冻结画面，后台模拟采样继续，恢复显示后回到最新快照。
 
 | 快捷键 | 页面 |
 | --- | --- |
@@ -58,7 +59,7 @@ ctest --test-dir build --output-on-failure
 
 ### 生成本地试用目录
 
-按照 [Linux 构建说明](collector/README.md) 分别编译两份采集器，复制到 `build/collectors/linux-arm64/` 和 `build/collectors/linux-x86_64/`。关闭试用版后运行下列脚本。脚本核验 ELF 架构和受控模式，将程序、插件、运行库和两份采集器放入 `dist\EmbWave-M5`，移除测试进程的开发工具搜索路径后尝试启动主窗口。该目录供本地验证，未包含安装程序和完整第三方许可清单。
+按照 [Linux 构建说明](collector/README.md) 分别编译两份采集器，复制到 `build/collectors/linux-arm64/` 和 `build/collectors/linux-x86_64/`。关闭试用版后运行下列脚本。脚本核验 ELF 架构和受控模式，将程序、插件、运行库和两份采集器放入 `dist\EmbWave-M6`，移除测试进程的开发工具搜索路径后尝试启动主窗口。该目录供本地验证，未包含安装程序和完整第三方许可清单。
 
 ```powershell
 .\packaging\stage-mingw.ps1
@@ -69,6 +70,7 @@ ctest --test-dir build --output-on-failure
 - `demo_source_test` 验证吞吐量异常、进程启动与退出、PID 复用、断线缺测、重连及历史容量。
 - `live_model` 和 `session_lifecycle` 验证实机协议、数据模型、主机身份与会话恢复。`ssh_ui_live` 在未提供专用实机测试环境时自动跳过，详见 [实机测试说明](docs/m3-ssh.md)。
 - `process_ui` 验证同名实例、筛选排序、固定详情、历史窗口与事件回看。
+- `dashboard_model` 和 `dashboard_ui` 验证单位换算与时间对齐、拖放与缩放、数据源重绑、布局保存和异常文件处理。[M6 联调记录](docs/m6-dashboards.md) 包含 WSL2 双目标复测步骤。
 - `ssh_fleet_live` 使用两个回环 SSH 端口测试多机隔离、网卡切换、单台重连、变更周期与移除设备。默认跳过，显式启用方式见 [M4 双目标测试](docs/m4-fleet.md)。另可启用 [M5 WSL2 进程生命周期测试](docs/m5-processes.md#复测)。
 - `ui_smoke` 使用 Qt 离屏插件，验证页面切换、搜索与固定、编辑应用与取消、切换主题、跨页添加进程和模拟断线。设置下列变量后运行测试即可在构建目录生成截图。
 
@@ -87,8 +89,9 @@ ctest --test-dir build -R ui_smoke --output-on-failure
 | [desktop/live_model.cpp](desktop/live_model.cpp) | Protobuf 校验、实机快照、缺测处理与进程实例历史 |
 | [desktop/overview.cpp](desktop/overview.cpp)、[process_page.cpp](desktop/process_page.cpp)、[dashboard_page.cpp](desktop/dashboard_page.cpp) | 三个页面及交互 |
 | [desktop/trend.cpp](desktop/trend.cpp) | QPainter 趋势图、游标与缺测处理 |
+| [dashboard_model.cpp](desktop/dashboard_model.cpp)、[dashboard_canvas.cpp](desktop/dashboard_canvas.cpp)、[dashboard_editor.cpp](desktop/dashboard_editor.cpp) | 指标与布局模型、版本化 JSON、网格画布、指标树和属性面板 |
 | [collector](collector) 与 [protocol](protocol) | Linux 原生采样、差分、序列化与快照协议 |
 | [tools/preview.py](tools/preview.py) | 标准输入或单次 SSH 预览 |
 | [tests](tests) 与 [packaging](packaging) | 自动化验证和 Windows 本地运行目录生成 |
 
-自定义仪表盘的自由布局和持久化安排在 M6。变量 Watch 及高频示波器仍属于后续规划。详细范围见 [V0.1 设计说明书](docs/v0.1.md)。
+M7 计划验证异常恢复、性能、长时间运行及对高速业务的影响。变量 Watch 及高频示波器仍属于后续规划。详细范围见 [V0.1 设计说明书](docs/v0.1.md)。

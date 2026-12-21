@@ -2,7 +2,7 @@
 # Run after a Release build. Keep the generated dist directory out of Git.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$dest = Join-Path $root 'dist\EmbWave-M5'
+$dest = Join-Path $root 'dist\EmbWave-M6'
 $qtpaths = (Get-Command qtpaths.exe -CommandType Application).Source
 $bin = & $qtpaths --binaries-dir
 $plugins = & $qtpaths --plugin-dir

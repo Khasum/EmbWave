@@ -132,6 +132,7 @@ struct NetworkInterface {
 
 struct Device {
     QString name, ip, arch, os;
+    QString dashboardId; // stable profile ID, independent of alias and sidebar order
     bool live = false, processesComplete = true, supportsPaths = false;
     QString bootId, sessionId, interfaceName, hostname;
     QString kernel, cpuModel, board;

@@ -51,6 +51,9 @@ add_library(monitor_ui STATIC
     desktop/trend.cpp
     desktop/overview.cpp
     desktop/process_page.cpp
+    desktop/dashboard_model.cpp
+    desktop/dashboard_canvas.cpp
+    desktop/dashboard_editor.cpp
     desktop/dashboard_page.cpp
     desktop/window.cpp)
 target_link_libraries(monitor_ui PUBLIC demo_source live_source Qt6::Widgets Qt6::Network ${SSH2_TARGET})
@@ -80,6 +83,12 @@ if(BUILD_TESTING)
     target_link_libraries(process_ui_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME process_ui COMMAND process_ui_test -platform offscreen)
     set_tests_properties(process_ui PROPERTIES TIMEOUT 35)
+    foreach(test IN ITEMS dashboard_model dashboard_ui)
+        add_executable(${test}_test tests/${test}_test.cpp)
+        target_link_libraries(${test}_test PRIVATE monitor_ui Qt6::Test)
+        add_test(NAME ${test} COMMAND ${test}_test -platform offscreen)
+        set_tests_properties(${test} PROPERTIES TIMEOUT 45)
+    endforeach()
     add_executable(ssh_ui_live tests/ssh_ui_live.cpp)
     target_link_libraries(ssh_ui_live PRIVATE monitor_ui Qt6::Test)
     add_test(NAME ssh_ui_live COMMAND ssh_ui_live -platform offscreen)

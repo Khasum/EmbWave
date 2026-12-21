@@ -3,6 +3,10 @@
 #include "widgets.h"
 #include <QApplication>
 #include <QButtonGroup>
+#include <QCloseEvent>
+#include <QDir>
+#include <QFileInfo>
+#include <QUuid>
 #include <QComboBox>
 #include <QDialog>
 #include <QFrame>
@@ -142,7 +146,7 @@ struct Window::Impl : QObject {
     bool live=false;
     const bool testing=qApp->property("testMode").toBool();
     QTimer timer, repaintTimer;
-    int current=0, workspace=0;
+    int current=0;
     bool dark=true;
     QSettings settings{QSettings::IniFormat,QSettings::UserScope,"EmbWave","desktop"};
     OverviewPage *overview=nullptr;
@@ -153,7 +157,10 @@ struct Window::Impl : QObject {
     QList<QPushButton*> devices;
     QScrollArea *listArea=new QScrollArea;
     QVBoxLayout *deviceList=new QVBoxLayout;
-    std::array<QPushButton*,2> workspaces{};
+    QFrame *side=new QFrame;
+    QScrollArea *workspaceArea=new QScrollArea;
+    QVBoxLayout *workspaceList=new QVBoxLayout;
+    QList<QPushButton *> workspaces;
     QPushButton *theme=new QPushButton, *pause=new QPushButton("暂停显示"), *toggle=new QPushButton;
     QPushButton *mode=new QPushButton, *remove=new QPushButton("移除"), *edit=new QPushButton("连接设置");
     QLabel *badge=label({},"demo"), *details=label({},"muted");
@@ -177,7 +184,6 @@ struct Window::Impl : QObject {
         auto *split=new QHBoxLayout;
         split->setSpacing(0);
         outer->addLayout(split,1);
-        auto *side=new QFrame;
         side->setObjectName("side");
         side->setFixedWidth(206);
         split->addWidget(side);
@@ -212,11 +218,18 @@ struct Window::Impl : QObject {
         tree->addWidget(listArea,1);
         tree->addSpacing(12);
         tree->addWidget(label("工作区","section"));
-        for(int i=0;i<2;++i) {
-            auto *b=workspaces[i]=choice(i?"▦   雷达点云":"▦   ADC 转发联调",QString("workspace%1").arg(i),"side");
-            tree->addWidget(b);
-            connect(b,&QPushButton::clicked,this,[this,i]{workspace=i; navigate(2);});
-        }
+        workspaceArea->setWidgetResizable(true);
+        workspaceArea->setFrameShape(QFrame::NoFrame);
+        workspaceArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        workspaceList->setContentsMargins(0,0,0,0);
+        workspaceList->setSpacing(2);
+        workspaceList->setAlignment(Qt::AlignTop);
+        auto *workspaceWidget=new QWidget;
+        workspaceWidget->setLayout(workspaceList);
+        workspaceArea->setWidget(workspaceWidget);
+        workspaceWidget->setAutoFillBackground(false);
+        workspaceArea->viewport()->setAutoFillBackground(false);
+        tree->addWidget(workspaceArea);
         tree->addStretch(0);
         tree->addSpacing(10);
         details->setWordWrap(true);
@@ -234,14 +247,14 @@ struct Window::Impl : QObject {
         tree->addLayout(manage);
         tree->addWidget(toggle);
         tree->addWidget(mode);
-        mode->setToolTip("切换数据源将重置当前页面和仪表盘布局，已连接的设备仍会在后台采集。");
+        mode->setToolTip("实机与演示分别保存工作区。已连接的设备仍在后台采集。");
         mode->setObjectName("switchSource");
         edit->setObjectName("editDevice");
         remove->setObjectName("removeDevice");
         connect(add,&QPushButton::clicked,this,[this]{login(-1);});
         connect(edit,&QPushButton::clicked,this,[this]{login(current);});
         connect(remove,&QPushButton::clicked,this,[this]{removeDevice();});
-        connect(mode,&QPushButton::clicked,this,[this]{switchMode(!live);});
+        connect(mode,&QPushButton::clicked,this,[this]{if (dashboard->requestLeave()) switchMode(!live);});
         auto *main=new QVBoxLayout;
         main->setSpacing(0);
         split->addLayout(main,1);
@@ -289,7 +302,7 @@ struct Window::Impl : QObject {
         status->setTextFormat(Qt::PlainText);
         status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bottom->addWidget(status,1);
-        bottom->addWidget(label("EmbWave   v0.1  ·  M5","muted"));
+        bottom->addWidget(label("EmbWave   v0.1  ·  M6","muted"));
         outer->addWidget(foot);
 
         auto *file=w->menuBar()->addMenu("文件");
@@ -313,9 +326,9 @@ struct Window::Impl : QObject {
         view->addAction("暂停 / 继续显示",pause,&QPushButton::click);
         auto *help=w->menuBar()->addMenu("帮助");
         help->addAction("关于 EmbWave",w,[w]{
-            QMessageBox::information(w,"EmbWave","V0.1 · M5    进程跟踪与历史回看\n\n通过 SSH / SFTP 临时部署采集器，各设备可独立选择网卡和采样周期。"
+            QMessageBox::information(w,"EmbWave","V0.1 · M6    自定义仪表盘\n\n通过 SSH / SFTP 临时部署采集器，各设备可独立选择网卡和采样周期。"
                 "\n保留最近 60 秒的进程数据。关注中的实例可积累 10 分钟历史。"
-                "\n离线演示使用独立的模拟数据。暂停仅冻结显示。\n凭据只在会话中使用，仪表盘布局在本次会话内有效。");
+                "\n演示与实机分别保存工作区。暂停仅冻结显示。\n布局保存在本机，采样历史和登录口令不写入布局。");
         });
         connect(theme,&QPushButton::clicked,this,[this]{applyTheme(!dark);});
         connect(pause,&QPushButton::toggled,this,[this](bool frozen){
@@ -367,6 +380,36 @@ struct Window::Impl : QObject {
         }
     }
 
+    QString activeKey() const {return live?"dashboard/live":"dashboard/demo";}
+    void updateWorkspaces() {
+        const auto names=dashboard->workspaceNames();
+        process->setWorkspaces(names);
+        while (workspaces.size()>names.size()) {
+            auto *b=workspaces.takeLast();
+            workspaceList->removeWidget(b);
+            b->hide();
+            b->deleteLater();
+        }
+        const int selected=dashboard->currentWorkspace();
+        for (int i=0;i<names.size();++i) {
+            if (i>=workspaces.size()) {
+                auto *b=choice({},QString("workspace%1").arg(i),"side");
+                workspaces.append(b);
+                workspaceList->addWidget(b);
+                connect(b,&QPushButton::clicked,this,[this,i]{
+                    if (dashboard->activate(i)) navigate(2);
+                    else render();
+                });
+            }
+            auto *b=workspaces.at(i);
+            b->setText("▦   "+b->fontMetrics().elidedText(names.at(i),Qt::ElideRight,134).replace("&","&&"));
+            b->setToolTip(Qt::convertFromPlainText(names.at(i)));
+            b->setChecked(pages->currentIndex()==2 && i==selected);
+        }
+        workspaceArea->setFixedHeight(std::clamp(int(names.size()),1,4)*38);
+        if (selected<workspaces.size()) workspaceArea->ensureWidgetVisible(workspaces.at(selected),0,1);
+    }
+
     void resetPages(bool keepDashboard, bool keepProcess) {
         if (keepDashboard) pages->removeWidget(dashboard);
         if (keepProcess) pages->removeWidget(process);
@@ -376,6 +419,18 @@ struct Window::Impl : QObject {
         pages->addWidget(process);
         if (!keepDashboard) dashboard=new DashboardPage;
         pages->addWidget(dashboard);
+        if (!keepDashboard) {
+            const auto dir=QFileInfo(settings.fileName()).absoluteDir();
+            const auto file=testing ? QString() : dir.filePath(live?"dashboards.json":"dashboards-demo.json");
+            dashboard->initialize(displayed,file);
+            if (!testing && settings.contains(activeKey())) dashboard->activate(settings.value(activeKey()).toInt());
+        } else dashboard->refresh(displayed);
+        dashboard->workspacesChanged=[this]{
+            if (!testing) settings.setValue(activeKey(),dashboard->currentWorkspace());
+            updateWorkspaces();
+        };
+        dashboard->editingChanged=[this](bool editing){side->setVisible(!editing);};
+        updateWorkspaces();
         overview->changeDevice=[this](int i){chooseDevice(i);};
         overview->changeInterface=[this](int i,const QString &name){
             if(live) {
@@ -392,10 +447,10 @@ struct Window::Impl : QObject {
         overview->showProcess=[this](int pid){navigate(1); if(pid) process->selectProcess(pid);};
         process->trackingChanged=dashboard->trackingChanged=[this]{updateTracking();};
         process->addToDashboard=[this](int i,const Process &p){
-            process->addMetric(i,p,workspace,0);
+            process->addMetric(i,p,dashboard->currentWorkspace(),0);
         };
         process->addMetric=[this](int i,const Process &p,int target,int metric){
-            workspace=target;
+            if (!dashboard->activate(target)) return;
             navigate(2);
             dashboard->addProcess(i,p,metric);
         };
@@ -416,11 +471,12 @@ struct Window::Impl : QObject {
         for(auto *s:sessions) ++labels[s->device().name];
         for(auto *s:sessions) {
             auto &d=displayed.devices.emplaceBack(s->device());
+            d.dashboardId=s->property("profileId").toString();
             if(labels.value(d.name)>1) d.name+=" · "+s->profile().address();
             // A disconnection appends one empty slot after the last reading.
             const int gap=d.online ? 0 : d.intervalMs;
             if (d.lastSample.isValid())
-                d.displayAge=std::clamp((d.lastSample.msecsTo(now)-gap)/1000.,0.,65.);
+                d.displayAge=std::clamp((d.lastSample.msecsTo(now)-gap)/1000.,0.,605.);
         }
     }
 
@@ -431,7 +487,6 @@ struct Window::Impl : QObject {
         if(logDialog) logDialog->hide();
         live=real && !sessions.isEmpty();
         current=live ? index : 0;
-        if(!keepDashboard) workspace=0;
         const QSignalBlocker block(pause);
         pause->setChecked(false);
         pause->setText("暂停显示");
@@ -445,8 +500,6 @@ struct Window::Impl : QObject {
             devices.append(b);
             connect(b,&QPushButton::clicked,this,[this,i]{chooseDevice(i);});
         }
-        workspaces[0]->setText(live?"▦   实时监控":"▦   ADC 转发联调");
-        workspaces[1]->setText(live?"▦   进程联调":"▦   雷达点云");
         toggle->setObjectName(live?"disconnectLive":"disconnectDemo");
         mode->setText(live?"进入离线演示":"返回实机设备");
         mode->setVisible(!sessions.isEmpty());
@@ -464,6 +517,7 @@ struct Window::Impl : QObject {
     }
 
     void loadProfiles() {
+        QSet<QString> identities;
         const auto size=settings.beginReadArray("devices");
         for(int i=0;i<size;++i) {
             settings.setArrayIndex(i);
@@ -478,7 +532,14 @@ struct Window::Impl : QObject {
             const int ms=settings.value("intervalMs",1000).toInt();
             if (validInterval(ms)) p.intervalMs=ms;
             p.reconnect=settings.value("reconnect",true).toBool();
-            if(!p.host.isEmpty() && p.port && !p.user.isEmpty()) sessions.append(makeSession(p));
+            if (p.host.isEmpty() || !p.port || p.user.isEmpty()) continue;
+            auto id=settings.value("id").toString();
+            if (QUuid(id).isNull() || identities.contains(id)) {
+                id=QUuid::createUuid().toString(QUuid::WithoutBraces);
+                settings.setValue("id",id);
+            }
+            identities.insert(id);
+            sessions.append(makeSession(p,id));
         }
         settings.endArray();
     }
@@ -490,6 +551,7 @@ struct Window::Impl : QObject {
         for(int i=0;i<sessions.size();++i) {
             settings.setArrayIndex(i);
             const auto &p=sessions[i]->profile();
+            settings.setValue("id",sessions[i]->property("profileId"));
             settings.setValue("host",p.host);
             settings.setValue("port",p.port);
             settings.setValue("user",p.user);
@@ -508,8 +570,9 @@ struct Window::Impl : QObject {
         return "trustedHosts/"+QString::fromLatin1(p.endpoint().toUtf8().toHex());
     }
 
-    Session *makeSession(const Profile &p) {
+    Session *makeSession(const Profile &p,QString id={}) {
         auto *session=new Session(p,this);
+        session->setProperty("profileId",id.isEmpty()?QUuid::createUuid().toString(QUuid::WithoutBraces):id);
         session->changed=[this,session]{
             if (logDialog && logDialog->isVisible() && live && session==sessions.at(current)) updateLog();
             if (!live) {
@@ -541,6 +604,7 @@ struct Window::Impl : QObject {
 
     void login(int index) {
         if(index>=0 && sessions.at(index)->active()) return;
+        if (!dashboard->requestLeave()) return;
         auto input=askLogin(window,index<0 ? Profile{} : sessions.at(index)->profile(),index>=0);
         if(!input) return;
         const auto &p=input->profile;
@@ -559,10 +623,10 @@ struct Window::Impl : QObject {
             return;
         } else {
             const auto &old=sessions[index]->profile();
-            if(live && (p.endpoint()!=old.endpoint() || p.user!=old.user))
-                dashboard->forgetDevice(index,false);
+            const auto id=p.endpoint()==old.endpoint() && p.user==old.user ?
+                sessions.at(index)->property("profileId").toString() : QString();
             delete sessions[index];
-            sessions[index]=makeSession(p);
+            sessions[index]=makeSession(p,id);
         }
         saveProfiles();
         switchMode(true,index);
@@ -572,10 +636,13 @@ struct Window::Impl : QObject {
     void removeDevice() {
         auto *s=sessions.at(current);
         if(s->active()) return;
-        if(QMessageBox::question(window,"移除设备","移除所选设备的本地配置及已记录的指纹？仪表盘中引用这台设备的数据源将变为待匹配。",
+        if (!dashboard->requestLeave()) return;
+        const auto affected=dashboard->references(s->property("profileId").toString());
+        QString warning="移除所选设备的本地配置及已记录的指纹？";
+        if (!affected.isEmpty()) warning+="\n以下工作区的关联数据源将变为待匹配\n"+affected.join("、");
+        if(QMessageBox::question(window,"移除设备",Qt::convertFromPlainText(warning),
                                  QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         if(!testing) settings.remove(hostKey(s->profile()));
-        dashboard->forgetDevice(current,true);
         delete sessions.takeAt(current);
         saveProfiles();
         switchMode(!sessions.isEmpty(),std::min(current,int(sessions.size())-1));
@@ -617,12 +684,17 @@ struct Window::Impl : QObject {
         if(!qApp->property("testMode").toBool()) settings.setValue("dark",dark);
     }
     void navigate(int i) {
+        if (i!=2 && pages->currentIndex()==2 && !dashboard->requestLeave()) {
+            tabs->button(2)->setChecked(true);
+            return;
+        }
         tabs->button(i)->setChecked(true);
         pages->setCurrentIndex(i);
         render();
     }
     void chooseDevice(int i) {
         if(i<0 || i>=devices.size()) return;
+        if (pages->currentIndex()==2 && !dashboard->requestLeave()) {render();return;}
         current=i;
         navigate(pages->currentIndex()==2 ? 0 : pages->currentIndex());
         if (logDialog && logDialog->isVisible()) updateLog();
@@ -640,7 +712,7 @@ struct Window::Impl : QObject {
     void render() {
         const int page=pages->currentIndex();
         updateDisconnectAction();
-        if (page==2) dashboard->refresh(displayed,workspace);
+        dashboard->refresh(displayed);
         int online=0;
         for(int i=0;i<displayed.devices.size();++i) {
             const auto &d=displayed.devices.at(i);
@@ -663,7 +735,7 @@ struct Window::Impl : QObject {
             b->setChecked(i==current && page!=2);
             online+=int(connected);
         }
-        for(int i=0;i<2;++i) workspaces[i]->setChecked(page==2 && i==workspace);
+        for(int i=0;i<workspaces.size();++i) workspaces[i]->setChecked(page==2 && i==dashboard->currentWorkspace());
         const auto &dev=displayed.devices.at(current);
         auto *s=live?sessions.at(current):nullptr;
         const auto state=live?s->state():QStringLiteral("离线演示");
@@ -708,4 +780,8 @@ struct Window::Impl : QObject {
 };
 
 Window::Window() : ui_(new Impl(this)) {}
+void Window::closeEvent(QCloseEvent *event) {
+    if (ui_->dashboard && !ui_->dashboard->requestLeave()) event->ignore();
+    else QMainWindow::closeEvent(event);
+}
 } // namespace monitor

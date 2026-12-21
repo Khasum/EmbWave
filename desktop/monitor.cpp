@@ -190,6 +190,7 @@ DemoSource::DemoSource() {
         d.os = i == 2 ? "Ubuntu 24.04" : "Ubuntu 22.04";
         d.hostname = d.name.toLower();
         d.bootId = QString("demo-%1").arg(i);
+        d.dashboardId = d.bootId;
         d.supportsPaths = true;
         d.cpuModel = i == 2 ? "AMD Ryzen 7 7700" : "ARM Cortex-A78AE";
         d.board = i == 2 ? "Linux PC" : i == 0 ? "Jetson AGX Orin" : "Jetson Orin NX";

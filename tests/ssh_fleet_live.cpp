@@ -8,10 +8,15 @@
 #include <QDeadlineTimer>
 #include <QDialog>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QFileInfo>
 #include <QHostAddress>
+#include <QInputDialog>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QTreeWidget>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -20,6 +25,7 @@
 #include <QTest>
 #include <array>
 #include <cmath>
+#include <memory>
 
 using namespace live_test;
 
@@ -74,14 +80,29 @@ bool press(QWidget &window, const char *name) {
     return true;
 }
 
-bool selectSource(QWidget &window, const char *name, const QString &alias) {
-    auto *combo = visible<QComboBox>(window, name);
-    if (!combo) return false;
-    const auto index = combo->findText(alias, Qt::MatchStartsWith);
-    if (index < 0) return false;
-    combo->setCurrentIndex(index);
-    combo->activated(index);
-    return true;
+// Exercise the real catalog's drag payload, including this machine's
+// interface name and persisted profile ID. Qt offscreen has no native drag loop.
+bool dropLoopback(QWidget &window,const QString &alias,const QString &direction,QPoint at) {
+    auto *tree=visible<QTreeWidget>(window,"metricTree");
+    auto *surface=visible<QWidget>(window,"dashboardSurface");
+    if (!tree || !surface) return false;
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+        auto *item=*it;
+        if (!item->text(0).endsWith(direction) || !item->parent() || item->parent()->text(0)!="lo") continue;
+        auto *root=item;
+        while (root->parent()) root=root->parent();
+        if (root->text(0)!=alias) continue;
+        std::unique_ptr<QMimeData> data(tree->model()->mimeData({tree->indexFromItem(item)}));
+        if (!data) return false;
+        QDragEnterEvent enter(at,Qt::CopyAction,data.get(),Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(surface,&enter);
+        if (!enter.isAccepted()) return false;
+        QDropEvent drop(at,Qt::CopyAction,data.get(),Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(surface,&drop);
+        QApplication::processEvents();
+        return drop.isAccepted();
+    }
+    return false;
 }
 
 bool capture(QWidget &widget, const QString &name) {
@@ -134,7 +155,7 @@ int main(int argc, char **argv) {
     QDeadlineTimer deadline;
     QTimer prompts;
     const Endpoint *pending = nullptr;
-    bool submitted = false, trusted = false, failed = false, removingA = false;
+    bool submitted = false, trusted = false, failed = false, removingA = false, naming = false;
     QString previous;
     QObject::connect(&prompts, &QTimer::timeout, &app, [&] {
         if (qEnvironmentVariableIsSet("EMBWAVE_TEST_TRACE") && state() != previous) {
@@ -143,6 +164,14 @@ int main(int argc, char **argv) {
         }
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
         if (!dialog) return;
+        if (naming) {
+            if (auto *box=qobject_cast<QInputDialog *>(dialog)) {
+                naming=false;
+                box->setTextValue("WSL 双机对照");
+                box->accept();
+                return;
+            }
+        }
         if (removingA && !failed && !deadline.hasExpired()) {
             auto *message = qobject_cast<QMessageBox *>(dialog);
             auto *yes = message ? message->button(QMessageBox::Yes) : nullptr;
@@ -220,19 +249,23 @@ int main(int argc, char **argv) {
     right->click();
     CHECK(fleet->currentRow() == 1 && session() == sb && interval() == b.interval);
     CHECK(nic->currentIndex() == 0);
+    const auto baselineB = sequence();
     left->click();
     CHECK(nic->currentData().toString() == "lo");
     qInfo("PASS: two pinned SSH sessions at 1000 ms and 500 ms, bidirectional selection and independent NICs");
 
     if (qEnvironmentVariableIsSet("EMBWAVE_FLEET_FULL_MINUTE")) {
         stage = "one minute of concurrent monitoring";
+        // Count from when both devices are online. The optional M5 probe
+        // can have advanced A by seconds or minutes before B even started.
+        const auto baselineA = sequence();
         CHECK(wait(71000, [&] {
             if (!online() || session() != sa || relay.accepted != initial || !right->property("online").toBool())
                 failed = true;
-            return sequence() >= 62;
+            return sequence() >= baselineA + 61;
         }));
         right->click();
-        CHECK(wait(7000, [&] { return online() && session() == sb && sequence() >= 122; }));
+        CHECK(wait(7000, [&] { return online() && session() == sb && sequence() >= baselineB + 121; }));
         left->click();
         CHECK(online() && session() == sa);
         qInfo("PASS: both one-minute history buffers filled without reconnect");
@@ -321,14 +354,34 @@ int main(int argc, char **argv) {
     qInfo("PASS: pause/resume, rate units, system, CPU, per-interface and filesystem details");
 
     stage = "cross-device dashboard";
-    CHECK(press(window, "nav2") && press(window, "editDashboard"));
-    CHECK(selectSource(window, "dashboardTx", a.alias));
-    CHECK(selectSource(window, "dashboardRx", b.alias));
+    CHECK(press(window, "nav2"));
+    naming=true;
+    CHECK(press(window,"workspaceNew") && !naming && !failed);
+    CHECK(dropLoopback(window,a.alias,"TX",{10,10}));
+    auto *custom=visible<QWidget>(window,"dashboardNetwork");
+    CHECK(custom && dropLoopback(window,b.alias,"RX",custom->geometry().center()));
+    CHECK(custom->accessibleDescription().contains(a.alias) && custom->accessibleDescription().contains(b.alias));
+    CHECK(custom->accessibleDescription().count("lo")==2);
+    auto *customWindow=visible<QComboBox>(window,"chartWindow");
+    CHECK(customWindow);
+    customWindow->setCurrentIndex(customWindow->findData(30));
+    CHECK(press(window,"primary") && custom->property("windowSeconds")==30);
+    CHECK(capture(window,"fleet-custom"));
+    CHECK(press(window,"workspace0") && press(window,"editDashboard"));
+    qInfo("PASS: created a named workspace by dropping A TX and B RX from two live metric trees");
+    auto *title = visible<QLineEdit>(window, "chartTitle");
+    auto *lines = visible<QListWidget>(window, "chartSeries");
+    auto *chartUnit = visible<QComboBox>(window, "chartUnit");
+    CHECK(title && lines && lines->count() == 2 && chartUnit);
+    title->setText("WSL 双端吞吐量");
+    chartUnit->setCurrentIndex(chartUnit->findData("Mbit/s"));
+    CHECK(capture(window, "fleet-edit"));
     CHECK(press(window, "primary"));
     auto *chart = visible<QWidget>(window, "dashboardNetwork");
     CHECK(chart);
     const auto traffic = [&] { return chart->accessibleDescription(); };
     CHECK(traffic().contains(a.alias) && traffic().contains(b.alias) && traffic().contains("lo"));
+    CHECK(traffic().contains("Mbit/s") && chart->property("chartTitle")=="WSL 双端吞吐量");
     CHECK(!traffic().contains("离线") && !traffic().contains("接口不可用"));
     CHECK(capture(window, "fleet-dashboard"));
 
@@ -457,13 +510,23 @@ int main(int argc, char **argv) {
     CHECK(press(reopened, "device0") && idle());
     qInfo("PASS: reopened offline with independent NIC and period preferences");
 
-    // Dashboard layouts are session-local. Bind both saved devices in this
-    // window, then remove the first and verify B is not rebound to both slots.
+    // Load the saved book with both devices offline and no live history.
+    stage = "restore cross-device layout";
+    CHECK(press(reopened, "nav2"));
+    auto *restoredChart = visible<QWidget>(reopened, "dashboardNetwork");
+    CHECK(restoredChart && restoredChart->property("chartTitle")=="WSL 双端吞吐量");
+    CHECK(restoredChart->accessibleDescription().count("离线")==2);
+    CHECK(restoredChart->accessibleDescription().contains(a.alias) &&
+          restoredChart->accessibleDescription().contains(b.alias));
+    CHECK(capture(reopened,"fleet-restored"));
+    CHECK(press(reopened,"editDashboard"));
+    auto *restoredUnit=visible<QComboBox>(reopened,"chartUnit");
+    CHECK(restoredUnit && restoredUnit->currentData()=="Mbit/s");
+    CHECK(press(reopened,"dashboardCancel") && press(reopened,"workspace2"));
+    CHECK(restoredChart->property("windowSeconds")==30 && restoredChart->accessibleDescription().count("lo")==2);
+    CHECK(press(reopened,"workspace0") && press(reopened,"nav0"));
+    qInfo("PASS: restored saved chart name, units and both source identities offline");
     stage = "remove A and remap B";
-    CHECK(press(reopened, "nav2") && press(reopened, "editDashboard"));
-    CHECK(selectSource(reopened, "dashboardTx", a.alias));
-    CHECK(selectSource(reopened, "dashboardRx", b.alias));
-    CHECK(press(reopened, "primary") && press(reopened, "nav0"));
     removingA = true;
     CHECK(click(reopened, "removeDevice"));
     CHECK(wait(4000, [&] {
@@ -477,9 +540,10 @@ int main(int argc, char **argv) {
     CHECK(labels.startsWith("TX 待匹配") && labels.contains("RX") && labels.contains(b.alias));
     CHECK(!labels.contains(a.alias) && labels.count("待匹配") == 1 && labels.count(b.alias) == 1);
     CHECK(press(reopened, "editDashboard"));
-    auto *tx = visible<QComboBox>(reopened, "dashboardTx");
-    auto *rx = visible<QComboBox>(reopened, "dashboardRx");
-    CHECK(tx && tx->currentIndex() == -1 && rx && rx->currentText().startsWith(b.alias));
+    auto *savedSeries = visible<QListWidget>(reopened, "chartSeries");
+    CHECK(savedSeries && savedSeries->count()==2);
+    CHECK(capture(reopened, "fleet-unbound"));
+    CHECK(press(reopened, "dashboardCancel"));
     saved.sync();
     CHECK(saved.value("devices/size").toInt() == 1 && profile(1) == profileB && profile(2).isEmpty());
     CHECK(!saved.contains(pin(a)) && saved.value(pin(b)).toString() == b.fingerprint);

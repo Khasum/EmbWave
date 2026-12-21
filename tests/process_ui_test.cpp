@@ -54,6 +54,7 @@ int main(int argc,char **argv) {
     const auto first=tasks.at(0).key(), second=tasks.at(1).key();
 
     ProcessPage page;
+    page.setWorkspaces({"实时监控","进程联调","传感器检查"});
     page.resize(1150,655);
     page.show();
     page.refresh(snapshot,0);
@@ -109,7 +110,8 @@ int main(int argc,char **argv) {
         added=device==0 && p.key()==first && workspace==1 && metric==2;
     };
     auto *destinations=button("processAddOptions")->menu();
-    CHECK(destinations && destinations->actions().size()==2);
+    CHECK(destinations && destinations->actions().size()==3);
+    CHECK(destinations->actions().at(2)->menu()->title().contains("传感器检查"));
     destinations->popup(page.mapToGlobal(QPoint(50,50)));
     auto *submenu=destinations->actions().at(1)->menu();
     CHECK(submenu && submenu->actions().size()==3 && submenu->title().contains("进程联调"));

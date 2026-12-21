@@ -1,555 +1,503 @@
-#include "widgets.h"
-#include "network_scale.h"
+#include "dashboard_canvas.h"
+#include "dashboard_editor.h"
 #include "sample_period.h"
 
-#include <QAbstractItemView>
 #include <QComboBox>
-#include <QFrame>
-#include <QGridLayout>
+#include <QTextDocument>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QScopedValueRollback>
+#include <QShortcut>
+#include <QTimer>
 #include <QVBoxLayout>
-#include <array>
-#include <cmath>
-#include <limits>
 #include <optional>
-#include <utility>
 
 namespace monitor {
+using namespace dash;
+
 namespace {
+QPushButton *button(const QString &label,const char *name) {
+    auto *b=new QPushButton(label);
+    b->setObjectName(name);
+    return b;
+}
 
-// Device removal explicitly remaps the remaining slots. A recycled PID
-// or reboot is still a different process instance.
-struct Binding {
-    int device = -1;
-    int pid = 0;
-    qint64 started = 0;
-    QString name;
-    QString boot;
+const Device *findDevice(const Snapshot &snapshot,const QString &id) {
+    for (const auto &d:snapshot.devices)
+        if (deviceId(d)==id) return &d;
+    return nullptr;
+}
 
-    bool operator==(const Binding &) const = default;
-    bool sameInstance(const Binding &other) const {
-        return device==other.device && pid==other.pid && started==other.started && boot==other.boot;
+// Resolve templates only on an explicit save. A saved network chart must
+// keep the chosen interface even if the device overview switches to another.
+void pinSources(Book &book,const Snapshot &snapshot) {
+    for (auto &ws:book.workspaces) for (auto &chart:ws.charts) for (auto &s:chart.sources) {
+        const auto *d=findDevice(snapshot,s.device);
+        if (!d) continue;
+        s.alias=d->name;
+        if (networkKind(s.kind) && s.object.isEmpty()) s.object=d->interfaceName;
+        if (!processKind(s.kind) || s.collector || s.process.pid==d->collectorPid) continue;
+        for (const auto &p:d->processes) {
+            if (p.key()!=s.process) continue;
+            s.object=p.name;
+            if (!p.path.isEmpty() && !p.path.endsWith("/embwave-collector")) s.path=p.path;
+            break;
+        }
     }
-};
-
-Binding binding(int index, const Device &device, const Process &p)
-{
-    return {index, p.pid, p.started, p.name,
-            !p.bootId.isEmpty() ? p.bootId : device.bootId.isEmpty() ? device.sessionId : device.bootId};
 }
-
-const QStringList metricNames{"CPU", "RSS", "线程数"};
-const QStringList metricUnits{"%", " MiB", ""};
-
-struct Layout {
-    QString title = QStringLiteral("网卡吞吐量");
-    std::array<int, 2> endpoints{0, 0}; // TX, RX
-    std::array<Binding, 2> processes{};
-    std::array<int, 2> metrics{};
-    std::array<bool, 2> explicitProcess{};
-};
-
-struct Workspace {
-    Layout saved;
-    std::optional<Layout> draft;
-    bool seeded = false;
-    std::array<bool, 2> followCollector{};
-    bool customEndpoints = false;
-};
-
-QString number(double value, const QString &unit)
-{
-    return std::isfinite(value) ? QString::number(value, 'f', 1) + unit : QStringLiteral("—");
 }
-
-} // namespace
 
 struct DashboardPage::Impl final : QObject {
+    DashboardPage *page;
     Snapshot snapshot;
-    std::array<Workspace, 2> workspaces;
-    int active = 0;
-    bool initialized = false;
-    QList<Binding> choices;
-    QStringList interfaceLabels;
+    QString file, loadError;
+    Book book;
+    std::optional<Workspace> draft;
+    Workspace baseline;
+    bool creating=false, initialized=false, customized=false, updating=false;
+    int selected=-1;
+    QList<Source> metrics;
+    Canvas *canvas=new Canvas;
+    Library *library=new Library;
+    Inspector *inspector=new Inspector;
+    QComboBox *selector=new QComboBox;
+    QComboBox *horizon=new QComboBox;
+    QLabel *notice=new QLabel;
+    QPushButton *create=button("＋ 新建","workspaceNew");
+    QPushButton *rename=button("重命名","workspaceRename");
+    QPushButton *remove=button("删除","workspaceDelete");
+    QPushButton *edit=button("编辑布局","editDashboard");
+    QPushButton *cancel=button("取消","dashboardCancel");
+    QPushButton *saveButton=button("保存布局","primary");
+    QTimer hintTimer;
 
-    QLabel *heading = new QLabel;
-    QLabel *hint = new QLabel;
-    QPushButton *edit = new QPushButton("编辑布局");
-    QPushButton *cancel = new QPushButton("取消");
-    QPushButton *apply = new QPushButton("应用");
-    Trend *network = new Trend;
-    std::array<Trend *, 2> cpu{new Trend, new Trend};
-    QFrame *editor = new QFrame;
-    QLineEdit *title = new QLineEdit;
-    std::array<QComboBox *, 2> endpoint{new QComboBox, new QComboBox};
-    std::array<QComboBox *, 2> source{new QComboBox, new QComboBox};
-    std::array<QComboBox *, 2> metric{new QComboBox, new QComboBox};
-
-    explicit Impl(DashboardPage *page) : QObject(page)
-    {
-        auto *root = new QVBoxLayout(page);
-        root->setContentsMargins(0, 0, 0, 0);
+    explicit Impl(DashboardPage *parent):QObject(parent),page(parent) {
+        auto *root=new QVBoxLayout(page);
+        root->setContentsMargins(0,0,0,0);
         root->setSpacing(8);
-        auto *bar = new QHBoxLayout;
-        network->setObjectName("dashboardNetwork");
-        cpu[0]->setObjectName("dashboardCpuLeft");
-        cpu[1]->setObjectName("dashboardCpuRight");
-        heading->setObjectName("heading");
-        hint->setObjectName("muted");
-        heading->setTextFormat(Qt::PlainText);
-        hint->setTextFormat(Qt::PlainText);
-        edit->setObjectName("editDashboard");
-        cancel->setObjectName("dashboardCancel");
-        apply->setObjectName("primary");
-        bar->addWidget(heading);
-        bar->addStretch();
-        bar->addWidget(hint);
-        for (auto *button : {edit, cancel, apply})
-            bar->addWidget(button);
+        auto *bar=new QHBoxLayout;
+        selector->setObjectName("workspaceSelector");
+        selector->setMinimumContentsLength(9);
+        selector->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        selector->setMinimumWidth(178);
+        selector->setMaximumWidth(286);
+        selector->setPlaceholderText("未创建工作区");
+        selector->setStyleSheet("QComboBox { font-size:15px; font-weight:600; }");
+        bar->addWidget(selector,2);
+        notice->setObjectName("workspaceHint");
+        notice->setTextFormat(Qt::PlainText);
+        notice->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        bar->addWidget(notice,3);
+        horizon->setObjectName("dashboardHorizon");
+        horizon->addItem("各图时间窗",0);
+        for (int seconds:{10,30,60}) horizon->addItem(QString("统一 %1 秒").arg(seconds),seconds);
+        horizon->setMinimumWidth(124);
+        horizon->setToolTip("临时联动所有图表。切换工作区或编辑布局时恢复各图设置。");
+        bar->addWidget(horizon);
+        connect(horizon,&QComboBox::currentIndexChanged,this,[this]{draw();});
+        for (auto *b:{create,rename,remove,edit,cancel,saveButton}) bar->addWidget(b);
         root->addLayout(bar);
-
-        auto *canvas = new QGridLayout;
-        canvas->setSpacing(8);
-        canvas->addWidget(network, 0, 0, 1, 2);
-        canvas->addWidget(cpu[0], 1, 0);
-        canvas->addWidget(cpu[1], 1, 1);
-        canvas->setColumnStretch(0, 1);
-        canvas->setColumnStretch(1, 1);
-        canvas->setRowStretch(0, 11);
-        canvas->setRowStretch(1, 10);
-        auto *body = new QHBoxLayout;
-        body->addLayout(canvas, 1);
-        body->addWidget(editor);
-        root->addLayout(body, 1);
-
-        editor->setObjectName("panel");
-        editor->setFixedWidth(242);
-        auto *fields = new QVBoxLayout(editor);
-        fields->setSpacing(6);
-        auto *caption = new QLabel("图表属性");
-        caption->setObjectName("section");
-        fields->addWidget(caption);
-        fields->addWidget(new QLabel("吞吐量图标题"));
-        title->setMaxLength(16);
-        fields->addWidget(title);
-        connect(title, &QLineEdit::textEdited, this, [this](const QString &text) {
-            workspaces[active].draft->title = text.trimmed();
-            apply->setEnabled(!text.trimmed().isEmpty());
-            draw();
+        auto *body=new QHBoxLayout;
+        body->setSpacing(8);
+        body->addWidget(library);
+        body->addWidget(canvas,1);
+        body->addWidget(inspector);
+        root->addLayout(body,1);
+        hintTimer.setSingleShot(true);
+        connect(&hintTimer,&QTimer::timeout,this,[this]{hint();});
+        connect(create,&QPushButton::clicked,this,[this]{newWorkspace();});
+        connect(rename,&QPushButton::clicked,this,[this]{renameWorkspace();});
+        connect(remove,&QPushButton::clicked,this,[this]{deleteWorkspace();});
+        connect(edit,&QPushButton::clicked,this,[this]{begin();});
+        connect(cancel,&QPushButton::clicked,this,[this]{discard();});
+        connect(saveButton,&QPushButton::clicked,this,[this]{commit();});
+        auto *shortcut=new QShortcut(QKeySequence::Save,page);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut,&QShortcut::activated,saveButton,&QPushButton::click);
+        connect(selector,&QComboBox::activated,this,[this](int index) {
+            selector->setCurrentIndex(book.active);
+            page->activate(index);
         });
-        for (int i = 0; i < 2; ++i) {
-            fields->addWidget(new QLabel(i ? "接收 RX" : "发送 TX"));
-            endpoint[i]->setObjectName(i ? "dashboardRx" : "dashboardTx");
-            fields->addWidget(endpoint[i]);
-            connect(endpoint[i], &QComboBox::activated, this, [this, i](int index) {
-                workspaces[active].draft->endpoints[i] = index;
-                draw();
+        canvas->selectedChart=[this](int index) {
+            if (!draft || updating || selected==index) return;
+            if (!inspector->valid()) {hint("请先修正图表属性"); return;}
+            selected=index;
+            draw();
+        };
+        canvas->moveChart=[this](int index,QRect area) {
+            if (!draft || !inRange(index) || !fits(*draft,area,index)) return;
+            draft->charts[index].rect=area;
+            draw();
+        };
+        canvas->removeChart=[this](int index){removeChart(index);};
+        canvas->dropMetric=[this](const Source &s,int index,QPoint point) {
+            // Never trust a drag payload as a device or process identity.
+            auto it=std::find_if(metrics.cbegin(),metrics.cend(),[&](const Source &item){return sameSource(s,item);});
+            if (it==metrics.cend()) { hint("指标已失效，请刷新后重试"); return; }
+            add(*it,index,point);
+        };
+        library->addMetric=[this](const Source &s,bool overlay) {
+            add(s,overlay?selected:-1);
+        };
+        inspector->chartChanged=[this](const Chart &c){
+            if (updating || !draft || !inRange(selected)) return;
+            auto &target=draft->charts[selected];
+            const auto geometry=target.rect;
+            target=c;
+            target.rect=geometry;
+            draw();
+        };
+        inspector->removeChart=[this]{removeChart(selected);};
+        inspector->validityChanged=[this](bool valid){saveButton->setEnabled(valid);};
+    }
+
+    bool hasWorkspace() const {return book.active>=0 && book.active<book.workspaces.size();}
+    const Workspace &current() const {
+        static const Workspace empty;
+        if (draft) return *draft;
+        return hasWorkspace() ? book.workspaces.at(book.active) : empty;
+    }
+    bool inRange(int i) const {return i>=0 && i<current().charts.size();}
+    bool dirty() const {
+        return draft && (creating || !inspector->valid() || *draft!=baseline);
+    }
+    void hint(const QString &message={}) {
+        hintTimer.stop();
+        auto text=message;
+        if (!message.isEmpty()) hintTimer.start(5000);
+        else if (!loadError.isEmpty()) text=loadError;
+        else if (draft) text="编辑中    ·    拖动标题移动，拖动右下角缩放";
+        else if (hasWorkspace()) text=QString("%1 张图表    ·    接收时间近似对齐").arg(current().charts.size());
+        else text="新建工作区，开始添加图表";
+        notice->setToolTip(Qt::convertFromPlainText(text));
+        notice->setText(text);
+    }
+    void controls() {
+        const bool editing=draft.has_value();
+        selector->clear();
+        selector->addItems(page->workspaceNames());
+        if (creating) selector->addItem(draft->name);
+        selector->setCurrentIndex(creating ? selector->count()-1 : hasWorkspace()?book.active:-1);
+        selector->setToolTip(Qt::convertFromPlainText(current().name));
+        selector->setEnabled(!creating && hasWorkspace());
+        {
+            const QSignalBlocker block(horizon);
+            horizon->setCurrentIndex(0);
+            horizon->setVisible(!editing && !current().charts.isEmpty());
+            const bool allProcesses=std::all_of(current().charts.cbegin(),current().charts.cend(),[](const Chart &c){
+                return !c.sources.isEmpty() && std::all_of(c.sources.cbegin(),c.sources.cend(),
+                    [](const Source &s){return processKind(s.kind);});
             });
+            if (allProcesses && horizon->count()==4) horizon->addItem("统一 10 分钟",600);
+            if (!allProcesses && horizon->count()==5) horizon->removeItem(4);
         }
-        for (int i = 0; i < 2; ++i) {
-            source[i]->setObjectName(i ? "dashboardRightSource" : "dashboardLeftSource");
-            source[i]->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-            source[i]->setMaxVisibleItems(16);
-            auto *row = new QHBoxLayout;
-            row->addWidget(new QLabel(i ? "右图 · 进程" : "左图 · 进程"),1);
-            metric[i]->setObjectName(i ? "dashboardRightMetric" : "dashboardLeftMetric");
-            metric[i]->addItems(metricNames);
-            metric[i]->setMinimumWidth(96);
-            row->addWidget(metric[i]);
-            fields->addLayout(row);
-            fields->addWidget(source[i]);
-            connect(metric[i], &QComboBox::activated, this, [this, i](int index) {
-                auto &draft=workspaces[active].draft;
-                if (!draft || index<0 || index>=metricNames.size()) return;
-                draft->metrics[i]=index;
-                draw();
-            });
-            connect(source[i], &QComboBox::activated, this, [this, i](int index) {
-                if (!workspaces[active].draft || index < 0 || index >= choices.size()) return;
-                workspaces[active].draft->processes[i] = choices.at(index);
-                workspaces[active].draft->explicitProcess[i]=true;
-                hint->setText("编辑预览");
-                draw();
-            });
-        }
-        auto *swap = new QPushButton("交换左右图");
-        swap->setObjectName("dashboardSwap");
-        fields->addWidget(swap);
-        fields->addStretch();
-        auto *note = new QLabel("布局仅在本次会话中保留");
-        note->setObjectName("muted");
-        fields->addWidget(note);
-        connect(swap, &QPushButton::clicked, this, [this] {
-            auto &processes = workspaces[active].draft->processes;
-            std::swap(processes[0], processes[1]);
-            auto &metrics = workspaces[active].draft->metrics;
-            std::swap(metrics[0], metrics[1]);
-            auto &chosen=workspaces[active].draft->explicitProcess;
-            std::swap(chosen[0],chosen[1]);
-            syncEditor();
-            draw();
-        });
-        connect(edit, &QPushButton::clicked, this, [this] {
-            workspaces[active].draft = workspaces[active].saved;
-            syncEditor();
-            draw();
-        });
-        connect(cancel, &QPushButton::clicked, this, [this] {
-            workspaces[active].draft.reset();
-            seed();
-            syncEditor();
-            draw();
-        });
-        connect(apply, &QPushButton::clicked, this, [this] {
-            auto &workspace = workspaces[active];
-            workspace.seeded = true;
-            workspace.customEndpoints = true;
-            // Once a user explicitly assigns a process, retain that instance.
-            for (int i=0; i<2; ++i)
-                if (workspace.draft->explicitProcess[i] ||
-                    !workspace.saved.processes[i].sameInstance(workspace.draft->processes[i]))
-                    workspace.followCollector[i] = false;
-            workspace.saved = *workspace.draft;
-            workspace.draft.reset();
-            syncEditor();
-            draw();
-        });
-        syncEditor();
+        for (auto *b:{edit,rename,remove,create}) b->setVisible(!editing);
+        for (auto *b:{edit,rename,remove}) b->setEnabled(hasWorkspace());
+        create->setEnabled(book.workspaces.size()<maxWorkspaces);
+        for (auto *b:{saveButton,cancel}) b->setVisible(editing);
+        library->setVisible(editing);
+        inspector->setVisible(editing);
+        page->setProperty("editing",editing);
+        if (page->editingChanged) page->editingChanged(editing);
+        hint();
     }
-
-    bool live() const {
-        return !snapshot.devices.isEmpty() && snapshot.devices.first().live;
-    }
-
-    // Defaults are chosen once, never re-ranked while the charts are running.
-    // Wait for the second sample before choosing a task by CPU.
-    void seed()
-    {
-        auto &ws = workspaces[active];
-        if (ws.draft || snapshot.devices.isEmpty()) return;
-        auto &layout = ws.saved;
-        if (live() && !ws.customEndpoints && snapshot.devices.size()>1) {
-            layout.endpoints = {active, 1-active};
-            // In the default two-host view each chart follows its own collector.
-            // Never replace a manually chosen process with one of the same name.
-            for (int i=0; i<2; ++i) {
-                const int target = layout.endpoints[i];
-                if (!ws.followCollector[i] || layout.processes[i].device != target) {
-                    layout.processes[i] = {};
-                    layout.processes[i].device = target;
-                }
-                ws.followCollector[i] = true;
-            }
-            ws.seeded = true;
+    void draw() {
+        if (updating) return;
+        QScopedValueRollback<bool> lock(updating,true);
+        if (!inRange(selected)) selected=current().charts.isEmpty()?-1:0;
+        page->setProperty("chartCount",int(current().charts.size()));
+        page->setProperty("selectedChart",selected);
+        if (draft) {
+            const Chart *c=inRange(selected) ? &current().charts.at(selected) : nullptr;
+            library->display(metrics,c);
+            inspector->display(selected,c,metrics);
+            saveButton->setEnabled(inspector->valid());
+        } else {
+            // Reset incomplete edits, even when the same chart is reopened.
+            inspector->display(-1,nullptr,{});
         }
-        for (int slot=0; slot<2; ++slot) {
-            const int i = layout.processes[slot].device;
-            if (!ws.followCollector[slot] || i < 0) continue;
-            const auto &device = snapshot.devices.at(i);
-            if (!device.online) continue;
-            for (const auto &p : device.processes) {
-                if (p.pid == device.collectorPid && !p.exited && !p.uncertain) {
-                    layout.processes[slot] = binding(i, device, p);
-                    break;
-                }
-            }
-        }
-        if (ws.seeded) return;
-        int deviceIndex = active && snapshot.devices.size() > 1 ? 1 : 0;
-        if (!live()) {
-            layout.endpoints = {deviceIndex, active ? deviceIndex : int(snapshot.devices.size()-1)};
-            const auto &device = snapshot.devices.at(deviceIndex);
-            for (int i = 0; i < 2 && i < device.processes.size(); ++i)
-                layout.processes[i] = binding(deviceIndex, device, device.processes.at(i));
-            ws.seeded = true;
-            return;
-        }
-        if (layout.processes[0].device >= 0) {
-            deviceIndex = layout.processes[0].device;
-        } else if (!snapshot.devices.at(deviceIndex).online) {
-            for (int i = 0; i < snapshot.devices.size(); ++i) {
-                if (snapshot.devices.at(i).online) {
-                    deviceIndex = i;
-                    break;
-                }
-            }
-        }
-        if (snapshot.devices.size()==1) layout.endpoints = {deviceIndex, deviceIndex};
-        const auto &device = snapshot.devices.at(deviceIndex);
-        if (!device.online || device.processes.isEmpty()) return;
-        const Process *collector = nullptr, *first = nullptr, *second = nullptr;
-        for (const auto &p : device.processes) {
-            if (p.exited || p.uncertain) continue;
-            if (p.pid == device.collectorPid) {
-                collector = &p;
-                continue;
-            }
-            if (!std::isfinite(p.cpu)) continue;
-            if (!first || p.cpu > first->cpu) {
-                second = first;
-                first = &p;
-            } else if (!second || p.cpu > second->cpu) {
-                second = &p;
-            }
-        }
-        if (layout.processes[0].device < 0) {
-            const auto *left = collector ? collector : first;
-            ws.followCollector[0] = collector != nullptr;
-            if (left) layout.processes[0] = binding(deviceIndex, device, *left);
-        }
-        const auto *right = first && first->pid != layout.processes[0].pid ? first : second;
-        if (right) {
-            layout.processes[1] = binding(deviceIndex, device, *right);
-            ws.seeded = true;
-        }
-    }
-
-    void syncEditor()
-    {
-        const auto &draft = workspaces[active].draft;
-        heading->setText(live() ? (active ? "进程联调" : "实时监控")
-                                : (active ? "雷达点云" : "ADC 转发联调"));
-        edit->setVisible(!draft);
-        editor->setVisible(bool(draft));
-        cancel->setVisible(bool(draft));
-        apply->setVisible(bool(draft));
-        hint->setText(draft ? "编辑预览" : snapshot.devices.size() > 1
-                          ? "近似对齐   ·   最近 60 秒" : "最近 60 秒");
-        if (!draft)
-            return;
-
-        title->setText(draft->title);
-        for (int i=0; i<2; ++i) metric[i]->setCurrentIndex(draft->metrics[i]);
-        apply->setEnabled(!draft->title.isEmpty());
-        updateChoices(true);
-    }
-
-    void updateChoices(bool force)
-    {
-        const auto &draft = workspaces[active].draft;
-        if (!draft) return;
-        if (!force)
-            for (int i = 0; i < 2; ++i)
-                if (source[i]->view()->isVisible() || endpoint[i]->view()->isVisible()) return;
-        QList<Binding> available;
-        QStringList interfaces;
-        for (int d = 0; d < snapshot.devices.size(); ++d) {
-            const auto &device = snapshot.devices.at(d);
-            const auto &nic = device.interfaceName;
-            interfaces << device.name + " · " + (device.online ? nic : QStringLiteral("离线"));
-            if (!device.online) continue;
-            for (const auto &p : device.processes)
-                if (!p.exited && !p.uncertain)
-                    available.append(binding(d, device, p));
-        }
-        if (!force && choices == available && interfaces == interfaceLabels) return;
-        choices = std::move(available);
-        interfaceLabels = interfaces;
-        for (int i = 0; i < 2; ++i) {
-            endpoint[i]->clear();
-            endpoint[i]->setPlaceholderText("待匹配");
-            endpoint[i]->addItems(interfaces);
-            endpoint[i]->setCurrentIndex(draft->endpoints[i]);
-            source[i]->clear();
-            for (const auto &key : choices) {
-                source[i]->addItem(QString("%1 / %2  ·  %3")
-                    .arg(snapshot.devices.at(key.device).name, key.name, QString::number(key.pid)));
-                source[i]->setItemData(source[i]->count()-1,
-                    QString("PID %1  ·  启动标识 %2").arg(key.pid).arg(key.started),Qt::ToolTipRole);
-            }
-            source[i]->setPlaceholderText("待匹配");
-            const auto selected = std::find_if(choices.cbegin(),choices.cend(),[&](const Binding &b) {
-                return b.sameInstance(draft->processes[i]);
-            });
-            source[i]->setCurrentIndex(selected == choices.cend() ? -1 : int(selected-choices.cbegin()));
-        }
-    }
-
-    void drawNetwork(const Layout &layout) const
-    {
-        if (live()) {
-            const auto device = [this](int i) -> const Device * {
-                return i >= 0 && i < snapshot.devices.size() ? &snapshot.devices.at(i) : nullptr;
-            };
-            drawLiveNetwork(network, layout.title,
-                            device(layout.endpoints[0]), device(layout.endpoints[1]), true);
-            return;
-        }
-        QList<Series> traffic;
-        double low = 250, high = 400;
-        for (int i = 0; i < 2; ++i) {
-            const int d = layout.endpoints[i];
-            if (d < 0 || d >= snapshot.devices.size())
-                continue;
-            const auto &device = snapshot.devices.at(d);
-            const auto &values = i ? device.rxHistory : device.txHistory;
-            const QString reading = device.online
-                ? number(i ? device.rx : device.tx, " MB/s") : QStringLiteral("离线");
-            traffic.append(Series{device.name + " · " + device.interfaceName + (i ? " RX   " : " TX   ") + reading,
-                                  i ? amber : teal, values});
-            for (double value : values) {
-                if (!std::isfinite(value))
-                    continue;
-                if (value < low)
-                    low = 0;
-                high = qMax(high, std::ceil(value / 50) * 50);
-            }
-        }
-        network->setData(layout.title, {}, traffic, low, high, "MB/s");
-    }
-
-    void draw() const
-    {
-        const auto &ws = workspaces[active];
-        const auto &layout = ws.draft ? *ws.draft : ws.saved;
-        drawNetwork(layout);
-        for (int i = 0; i < 2; ++i) {
-            const auto &key = layout.processes[i];
-            const int type=layout.metrics[i];
-            const QColor color = i ? violet : blue;
-            QString label = "进程";
-            QString reading = ws.seeded ? "待匹配" : "等待采样";
-            QVector<double> values;
-            double age = 0;
-            if (key.device >= 0 && key.device < snapshot.devices.size()) {
-                const auto &device = snapshot.devices.at(key.device);
-                age = device.displayAge;
-                label = device.name + " · " + (key.pid ? key.name : QStringLiteral("采集器"));
-                for (const auto &proc : device.processes) {
-                    if (proc.pid != key.pid || !binding(key.device, device, proc).sameInstance(key))
-                        continue;
-                    label = device.name + " · " + proc.name;
-                    const auto &all=type==0 ? proc.cpuHistory : type==1 ? proc.rssHistory : proc.threadHistory;
-                    // Long subscriptions use the same sample spacing. Keep the
-                    // dashboard on its common minute, never compress ten minutes.
-                    const auto minute=all.last(std::min<qsizetype>(all.size(),(all.size()-1)*60/proc.historySeconds+1));
-                    if (proc.exited && proc.lastSeen.isValid() && device.lastSample.isValid())
-                        age+=std::clamp(proc.lastSeen.msecsTo(device.lastSample)/1000.,0.,65.);
-                    values = visibleHistory(minute,age);
-                    reading = proc.exited ? "已退出" : proc.uncertain ? "未知" :
-                        type==2 ? QString::number(proc.threads) : number(type==0 ? proc.cpu : proc.rssMiB,metricUnits[type]);
-                    break;
-                }
-                if (device.live && key.pid) label += " · " + QString::number(key.pid);
-                if (!device.online)
-                    reading = "离线";
-            }
-            double top = type==2 ? 4 : (live() || type==1) ? 5 : 50;
-            double minimum = std::numeric_limits<double>::infinity();
-            for (double value : values) {
-                if (!std::isfinite(value))
-                    continue;
-                minimum = qMin(minimum, value);
-                const double step = type==2 ? 4 : (live() || type==1) && value < 50 ? 5 : 50;
-                top = qMax(top, std::ceil(value / step) * step);
-            }
-            const double bottom = !live() && type==0 && std::isfinite(minimum) && minimum >= top - 40 ? top - 40 : 0;
-            const auto &metricName=metricNames[type];
-            cpu[i]->setAccessibleName(label + "  " + metricName);
-            cpu[i]->setAccessibleDescription(reading);
-            cpu[i]->setData(label + "  " + metricName, reading,
-                            {{metricName, color, values, age}}, bottom, top, metricUnits[type].trimmed());
-        }
-        auto *page=static_cast<DashboardPage *>(parent());
+        if (const int seconds=horizon->currentData().toInt(); !draft && seconds>0) {
+            auto linked=current();
+            for (auto &chart:linked.charts) chart.seconds=seconds;
+            canvas->display(linked,snapshot,false,selected);
+        } else canvas->display(current(),snapshot,draft.has_value(),selected);
         if (page->trackingChanged) page->trackingChanged();
+    }
+    void refresh(const Snapshot &next) {
+        const bool added=next.devices.size()>snapshot.devices.size();
+        snapshot=next;
+        if (!initialized || (added && !customized && !draft)) {
+            const int active=book.active;
+            book=defaults(snapshot);
+            if (active<book.workspaces.size()) book.active=active;
+            initialized=true;
+            controls();
+        }
+        if (page->parentWidget() && page->isHidden() && !draft) {
+            // Keep saved subscriptions current while the overview is active,
+            // including a collector whose PID changed after reconnect.
+            if (page->trackingChanged) page->trackingChanged();
+            return;
+        }
+        if (draft) metrics=catalog(snapshot);
+        draw();
+    }
+    void startEdit(Workspace ws,bool isNew) {
+        for (auto &c:ws.charts) for (auto &s:c.sources)
+            if (networkKind(s.kind) && s.object.isEmpty())
+                if (const auto *d=findDevice(snapshot,s.device)) s.object=d->interfaceName;
+        baseline=ws;
+        draft=std::move(ws);
+        creating=isNew;
+        selected=0;
+        metrics=catalog(snapshot);
+        controls();
+        draw();
+    }
+    void begin() {
+        if (!draft && hasWorkspace()) startEdit(current(),false);
+    }
+    void discard() {
+        draft.reset();
+        baseline={};
+        creating=false;
+        metrics.clear();
+        selected=0;
+        controls();
+        draw();
+    }
+    bool write(Book next) {
+        if (!loadError.isEmpty() && QMessageBox::warning(page,"工作区文件不可读",
+            loadError+"\n是否用当前工作区替换原文件？",QMessageBox::Yes|QMessageBox::No,
+            QMessageBox::No)!=QMessageBox::Yes) return false;
+        pinSources(next,snapshot);
+        QString error;
+        if (!dash::save(file,next,error)) {
+            QMessageBox::warning(page,"工作区未保存",Qt::convertFromPlainText(error));
+            return false;
+        }
+        book=std::move(next);
+        loadError.clear();
+        customized=true;
+        discard();
+        if (page->workspacesChanged) page->workspacesChanged();
+        return true;
+    }
+    bool commit() {
+        if (!draft || !inspector->valid()) {hint("请先修正图表属性"); return false;}
+        auto next=book;
+        if (creating) {
+            next.active=next.workspaces.size();
+            next.workspaces.append(*draft);
+        } else next.workspaces[next.active]=*draft;
+        if (!write(std::move(next))) return false;
+        hint("布局已保存");
+        return true;
+    }
+    bool leave() {
+        if (!draft) return true;
+        if (!dirty()) {discard();return true;}
+        QMessageBox box(QMessageBox::Question,"未保存的布局","离开前保存当前工作区的修改？",QMessageBox::NoButton,page);
+        auto *save=box.addButton("保存",QMessageBox::AcceptRole);
+        auto *abandon=box.addButton("放弃修改",QMessageBox::DestructiveRole);
+        auto *stay=box.addButton("留在此页",QMessageBox::RejectRole);
+        box.setDefaultButton(stay);
+        box.setEscapeButton(stay);
+        box.exec();
+        if (box.clickedButton()==save) return commit();
+        if (box.clickedButton()==abandon) {discard(); return true;}
+        return false;
+    }
+    QString askName(int index=-1) {
+        QInputDialog box(page);
+        box.setWindowTitle(index<0 ? "新建工作区" : "重命名工作区");
+        box.setLabelText("工作区名称");
+        box.setOkButtonText(index<0 ? "新建" : "确定");
+        box.setCancelButtonText("取消");
+        box.setTextValue(index<0 ? "" : current().name);
+        if (auto *line=box.findChild<QLineEdit *>()) line->setMaxLength(64);
+        while (box.exec()==QDialog::Accepted) {
+            const auto name=box.textValue().trimmed();
+            bool exists=false;
+            for (int i=0;i<book.workspaces.size();++i)
+                if (i!=index && book.workspaces.at(i).name.compare(name,Qt::CaseInsensitive)==0) exists=true;
+            if (!name.isEmpty() && name.size()<=64 && !exists) return name;
+            box.setLabelText(exists?"名称已存在，请使用其他名称":"请输入 1 至 64 个字符");
+        }
+        return {};
+    }
+    bool newWorkspace() {
+        if (draft || book.workspaces.size()>=maxWorkspaces) return false;
+        const auto name=askName();
+        if (name.isEmpty()) return false;
+        startEdit(Workspace{name,{}},true);
+        return true;
+    }
+    void renameWorkspace() {
+        const auto name=askName(book.active);
+        if (name.isEmpty() || name==current().name) return;
+        auto next=book;
+        next.workspaces[next.active].name=name;
+        write(std::move(next));
+    }
+    void deleteWorkspace() {
+        if (QMessageBox::question(page,"删除工作区",
+            Qt::convertFromPlainText("删除工作区「"+current().name+"」及其图表？设备连接不受影响。"),
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        auto next=book;
+        next.workspaces.removeAt(next.active);
+        next.active=std::clamp(next.active,0,std::max(0,int(next.workspaces.size())-1));
+        write(std::move(next));
+    }
+    void removeChart(int index) {
+        if (!draft || !inRange(index)) return;
+        draft->charts.removeAt(index);
+        selected=std::clamp(index,0,std::max(0,int(draft->charts.size())-1));
+        inspector->display(-1,nullptr,{});
+        draw();
+    }
+    void add(Source source,int index,QPoint at={-1,-1}) {
+        if (!draft) return;
+        if (!inspector->valid()) {hint("请先修正图表属性"); return;}
+        if (inRange(index)) {
+            const auto &chart=draft->charts.at(index);
+            const auto error=addError(chart,source);
+            if (!error.isEmpty()) {
+                if (!chart.sources.isEmpty() && (!compatible(chart.sources.first().kind,source.kind) ||
+                        (chart.seconds==600 && !processKind(source.kind)))) {
+                    if (QMessageBox::question(page,"无法叠加",error+"\n为这个指标新建图表？",
+                            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+                    index=-1;
+                } else {hint(error); return;}
+            }
+        }
+        if (inRange(index)) {
+            auto &chart=draft->charts[index];
+            source.color=nextColor(chart);
+            chart.sources.append(std::move(source));
+        } else {
+            Chart chart;
+            chart.rect=placement(*draft,at);
+            if (!chart.rect.isValid()) {hint("画布已满，请先调整或删除图表");return;}
+            chart.title=(networkKind(source.kind) ? QString("网卡吞吐量") :
+                processKind(source.kind) ? source.object+"  ·  "+metricName(source.kind) :
+                metricName(source.kind)).left(64);
+            source.color=nextColor(chart);
+            chart.sources.append(std::move(source));
+            index=draft->charts.size();
+            draft->charts.append(std::move(chart));
+        }
+        selected=index;
+        hint();
+        draw();
+        canvas->reveal(selected);
     }
 };
 
-DashboardPage::DashboardPage(QWidget *parent) : QWidget(parent), ui_(new Impl(this)) {}
-
-QSet<ProcessKey> DashboardPage::tracked(int deviceIndex) const
-{
-    QSet<ProcessKey> keys;
-    for (const auto &ws : ui_->workspaces) {
-        for (const auto *layout : {&ws.saved, ws.draft ? &*ws.draft : nullptr}) {
-            if (!layout) continue;
-            for (const auto &p : layout->processes)
-                if (p.device==deviceIndex && p.pid>0)
-                    keys.insert(ProcessKey{p.boot,p.pid,p.started});
-        }
-    }
-    return keys;
+DashboardPage::DashboardPage(QWidget *parent):QWidget(parent),ui_(new Impl(this)) {
+    setObjectName("dashboardPage");
+    ui_->controls();
 }
-
-QString DashboardPage::cadence() const
-{
-    const auto &ws=ui_->workspaces[ui_->active];
-    const auto &layout=ws.draft ? *ws.draft : ws.saved;
-    const auto &devices=ui_->snapshot.devices;
-    int period=0;
-    for (int i : {layout.endpoints[0],layout.endpoints[1],
-                  layout.processes[0].device,layout.processes[1].device}) {
-        if (i<0 || i>=devices.size() || !devices.at(i).online) continue;
-        const int ms=devices.at(i).intervalMs;
-        if (period && period!=ms) return "混合周期";
-        period=ms;
-    }
-    return period ? intervalText(period) : QStringLiteral("暂无实时数据");
+void DashboardPage::initialize(const Snapshot &snapshot,const QString &file) {
+    ui_->file=file;
+    ui_->snapshot=snapshot;
+    ui_->initialized=true;
+    ui_->customized=!file.isEmpty() && dash::load(file,ui_->book,ui_->loadError);
+    if (!ui_->customized) ui_->book=defaults(snapshot);
+    ui_->controls();
+    ui_->draw();
 }
-
-void DashboardPage::forgetDevice(int index, bool removed)
-{
-    const auto remap = [=](int &slot) {
-        if (slot == index) slot = -1;
-        else if (removed && slot > index) --slot;
-    };
-    for (auto &ws : ui_->workspaces) {
-        if (!ws.seeded && !ws.draft) {
-            ws = {};
-            continue;
-        }
-        ws.customEndpoints = true;
-        for (auto *layout : {&ws.saved, ws.draft ? &*ws.draft : nullptr}) {
-            if (!layout) continue;
-            for (auto &endpoint : layout->endpoints) remap(endpoint);
-            for (auto &task : layout->processes) {
-                remap(task.device);
-                if (task.device < 0) task = {};
+void DashboardPage::refresh(const Snapshot &snapshot) {ui_->refresh(snapshot);}
+bool DashboardPage::requestLeave() {return ui_->leave();}
+QStringList DashboardPage::workspaceNames() const {
+    QStringList names;
+    for (const auto &ws:std::as_const(ui_->book.workspaces)) names.append(ws.name);
+    return names;
+}
+int DashboardPage::currentWorkspace() const {return ui_->book.active;}
+QStringList DashboardPage::references(const QString &id) const {
+    QStringList names;
+    for (const auto &ws:std::as_const(ui_->book.workspaces))
+        for (const auto &c:ws.charts) for (const auto &s:c.sources)
+            if (s.device==id && !names.contains(ws.name)) names.append(ws.name);
+    return names;
+}
+bool DashboardPage::activate(int index) {
+    auto &book=ui_->book;
+    if (index==book.active) return true;
+    if (index<0 || index>=book.workspaces.size() || !requestLeave()) return false;
+    book.active=index;
+    ui_->selected=0;
+    ui_->controls();
+    ui_->draw();
+    if (workspacesChanged) workspacesChanged();
+    return true;
+}
+void DashboardPage::addProcess(int device,const Process &p,int metric) {
+    if (device<0 || device>=ui_->snapshot.devices.size() || p.exited || p.uncertain ||
+        metric<0 || metric>2) return;
+    const auto &d=ui_->snapshot.devices.at(device);
+    if (!d.online) return;
+    const auto kind=metric==1?Kind::Rss:metric==2?Kind::Threads:Kind::ProcessCpu;
+    const auto source=forProcess(d,p,kind);
+    if (!ui_->hasWorkspace() && !ui_->newWorkspace()) return;
+    const auto &charts=ui_->current().charts;
+    QStringList options{"新建图表"};
+    QList<int> targets{-1};
+    for (int i=0;i<charts.size();++i) {
+        const auto &c=charts.at(i);
+        if (addError(c,source).isEmpty()) {
+            options<<QString("叠加到 %1  ·  %2").arg(i+1).arg(c.title);
+            targets<<i;
+        } else {
+            for (const auto &s:c.sources) if (sameSource(s,source)) {
+                ui_->begin();
+                ui_->selected=i;
+                ui_->draw();
+                ui_->canvas->reveal(i);
+                ui_->hint("该指标已添加，已定位到现有图表");
+                return;
             }
         }
-        for (int i=0; i<2; ++i)
-            if (ws.saved.processes[i].device < 0) ws.followCollector[i] = false;
     }
-    ui_->initialized = false;
-    ui_->snapshot = {};
+    int index=-1;
+    if (options.size()>1) {
+        bool ok=false;
+        const auto choice=QInputDialog::getItem(this,"添加进程指标",sourceName(source),options,0,false,&ok);
+        if (!ok) return;
+        index=targets.value(options.indexOf(choice),-1);
+    }
+    ui_->begin();
+    ui_->add(source,index);
 }
-
-void DashboardPage::refresh(const Snapshot &snapshot, int workspace)
-{
-    ui_->snapshot = snapshot;
-    const int index = workspace == 1 ? 1 : 0;
-    const bool change = index != ui_->active || !ui_->initialized;
-    ui_->active = index;
-    ui_->initialized = !snapshot.devices.isEmpty();
-    ui_->seed();
-    if (change)
-        ui_->syncEditor();
-    else
-        ui_->updateChoices(false);
-    ui_->draw();
+QSet<ProcessKey> DashboardPage::tracked(int deviceIndex) const {
+    QSet<ProcessKey> result;
+    if (deviceIndex<0 || deviceIndex>=ui_->snapshot.devices.size()) return result;
+    const auto &d=ui_->snapshot.devices.at(deviceIndex);
+    const auto id=deviceId(d);
+    auto collect=[&](const Workspace &ws) {
+        for (const auto &c:ws.charts) for (const auto &s:c.sources) {
+            if (s.device!=id || !processKind(s.kind)) continue;
+            if (!s.collector) result.insert(s.process);
+            else if (d.collectorPid>0) {
+                for (const auto &p:d.processes)
+                    if (p.pid==d.collectorPid && !p.exited && !p.uncertain) result.insert(p.key());
+            }
+        }
+    };
+    for (const auto &ws:std::as_const(ui_->book.workspaces)) collect(ws);
+    if (ui_->draft) collect(*ui_->draft);
+    return result;
 }
-
-void DashboardPage::addProcess(int device, const Process &process, int metric)
-{
-    if (device < 0 || device >= ui_->snapshot.devices.size() || process.exited || process.uncertain ||
-        metric < 0 || metric >= metricNames.size())
-        return;
-    auto &workspace = ui_->workspaces[ui_->active];
-    if (!workspace.draft)
-        workspace.draft = workspace.saved;
-    auto &targets = workspace.draft->processes;
-    const Binding key = binding(device, ui_->snapshot.devices.at(device), process);
-    const int slot = targets[0].device < 0 ||
-        (key.sameInstance(targets[0]) && workspace.draft->metrics[0]==metric) ? 0 : 1;
-    targets[slot] = key;
-    workspace.draft->metrics[slot] = metric;
-    workspace.draft->explicitProcess[slot] = true;
-    ui_->syncEditor();
-    ui_->hint->setText((slot ? QStringLiteral("右图预览 · ") : QStringLiteral("左图预览 · "))
-                       + process.name);
-    ui_->draw();
+QString DashboardPage::cadence() const {
+    QSet<int> periods;
+    for (const auto &c:ui_->current().charts) for (const auto &s:c.sources) {
+        const auto *d=findDevice(ui_->snapshot,s.device);
+        if (d && d->online) periods.insert(d->intervalMs);
+    }
+    return periods.isEmpty()?QString("等待采样"):periods.size()>1?QString("混合周期"):intervalText(*periods.cbegin());
 }
-
 } // namespace monitor

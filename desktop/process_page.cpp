@@ -309,7 +309,8 @@ struct ProcessPage::Impl : QObject {
     QDialog *eventDialog = nullptr;
     QTableWidget *eventTable = nullptr;
     ProcessKey pressedEvent, menuTarget;
-    QMenu *workspaces[2]{};
+    QMenu *destinations=new QMenu(options);
+    QStringList workspaces;
     QList<ProcessEvent> recent;
     int device = -1;
     QHash<int, ViewState> views;
@@ -450,7 +451,6 @@ struct ProcessPage::Impl : QObject {
         foot->addWidget(window);
         foot->addStretch();
         add->setObjectName("processAdd");
-        auto *destinations = new QMenu(options);
         options->setObjectName("processAddOptions");
         options->setMenu(destinations);
         options->setFixedWidth(26);
@@ -459,18 +459,6 @@ struct ProcessPage::Impl : QObject {
         options->setAccessibleName("选择工作区和指标");
         add->setToolTip("把 CPU 使用率添加到当前工作区");
         connect(destinations,&QMenu::aboutToShow,this,[this] {menuTarget=target();});
-        const QStringList metrics{"CPU 使用率","常驻内存 RSS","线程数"};
-        for (int i=0; i<2; ++i) {
-            workspaces[i]=destinations->addMenu(QString());
-            for (int j=0; j<metrics.size(); ++j) {
-                workspaces[i]->addAction(metrics.at(j),this,[this,i,j] {
-                    const int row=model.find(menuTarget);
-                    if (row<0 || !model.online || !page->addMetric) return;
-                    const Process p=model.rows.at(row);
-                    if (!p.exited && !p.uncertain) page->addMetric(device,p,i,j);
-                });
-            }
-        }
         foot->addWidget(add);
         foot->addWidget(options);
         side->addLayout(foot);
@@ -527,6 +515,26 @@ struct ProcessPage::Impl : QObject {
             if (menu.exec(table->viewport()->mapToGlobal(point))==action)
                 QApplication::clipboard()->setText(text);
         });
+    }
+
+    void setWorkspaces(const QStringList &names) {
+        if (names==workspaces && !destinations->isEmpty()) return;
+        workspaces=names;
+        destinations->clear();
+        qDeleteAll(destinations->findChildren<QMenu *>(QString(),Qt::FindDirectChildrenOnly));
+        const QStringList metrics{"CPU 使用率","常驻内存 RSS","线程数"};
+        for (int i=0; i<std::max(1,int(names.size())); ++i) {
+            auto *menu=destinations->addMenu(names.isEmpty() ? "新建工作区" :
+                QString("工作区 %1 · %2").arg(i+1).arg(QString(names.at(i)).replace("&","&&")));
+            for (int j=0; j<metrics.size(); ++j) {
+                menu->addAction(metrics.at(j),this,[this,i,j] {
+                    const int row=model.find(menuTarget);
+                    if (row<0 || !model.online || !page->addMetric) return;
+                    const Process p=model.rows.at(row);
+                    if (!p.exited && !p.uncertain) page->addMetric(device,p,i,j);
+                });
+            }
+        }
     }
 
     bool eventFilter(QObject *object,QEvent *event) override {
@@ -800,8 +808,6 @@ struct ProcessPage::Impl : QObject {
         updateUsers();
         if (changed) {
             pressedEvent=menuTarget={};
-            workspaces[0]->setTitle(d.live ? "工作区 1 · 实时监控" : "工作区 1 · ADC 转发联调");
-            workspaces[1]->setTitle(d.live ? "工作区 2 · 进程联调" : "工作区 2 · 雷达点云");
             search->setText(v.search);
             filter->setCurrentIndex(v.status);
             pin->setChecked(v.pinned.pid!=0);
@@ -824,6 +830,10 @@ struct ProcessPage::Impl : QObject {
 };
 
 ProcessPage::ProcessPage(QWidget *parent) : QWidget(parent), ui_(new Impl(this)) {}
+
+void ProcessPage::setWorkspaces(const QStringList &names) {
+    ui_->setWorkspaces(names);
+}
 
 void ProcessPage::refresh(const Snapshot &snapshot, int currentDevice) {
     if (currentDevice>=0 && currentDevice<snapshot.devices.size())
