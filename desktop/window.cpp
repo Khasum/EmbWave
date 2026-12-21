@@ -1,4 +1,5 @@
 #include "window.h"
+#include "connect_dialog.h"
 #include "widgets.h"
 #include <QApplication>
 #include <QButtonGroup>
@@ -9,10 +10,13 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollArea>
+#include <QStyle>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <array>
 
 namespace monitor {
@@ -86,7 +90,8 @@ void setColors(bool dark) {
         QLineEdit, QComboBox { background:palette(base); }
         QPushButton { background:palette(button); }
         QPushButton:hover, QPushButton:checked { background:palette(highlight); border-color:%3; }
-        QPushButton#primary, QPushButton#processAdd, QPushButton#editDashboard { border-color:%3; color:%3; }
+        QPushButton#primary, QPushButton#connectDevice, QPushButton#addDevice, QPushButton#processAdd, QPushButton#editDashboard { border-color:%3; color:%3; }
+        QSpinBox { border:1px solid %1; padding:4px; border-radius:4px; min-height:18px; }
         QPushButton#link { color:%3; padding:2px; border:0; background:transparent; }
         QPushButton[nav="true"] { border:0; background:transparent; padding:8px 14px; border-bottom:3px solid transparent; border-radius:0; font-size:14px; }
         QPushButton[nav="true"]:checked { border-bottom:3px solid #2996ff; font-weight:600; }
@@ -125,25 +130,31 @@ QPushButton *choice(QString text,QString name,const char *type) {
 } // namespace
 
 struct Window::Impl : QObject {
+    Window *window;
     DemoSource source;
     Snapshot displayed;
+    QList<Session*> sessions;
+    bool live=false;
+    const bool testing=qApp->property("testMode").toBool();
     QTimer timer;
     int current=0, workspace=0;
     bool dark=true;
     QSettings settings{QSettings::IniFormat,QSettings::UserScope,"EmbWave","desktop"};
-    OverviewPage *overview=new OverviewPage;
-    ProcessPage *process=new ProcessPage;
-    DashboardPage *dashboard=new DashboardPage;
+    OverviewPage *overview=nullptr;
+    ProcessPage *process=nullptr;
+    DashboardPage *dashboard=nullptr;
     QStackedWidget *pages=new QStackedWidget;
     QButtonGroup *tabs=new QButtonGroup(this);
-    std::array<QPushButton*,3> devices{};
+    QList<QPushButton*> devices;
+    QVBoxLayout *deviceList=new QVBoxLayout;
     std::array<QPushButton*,2> workspaces{};
     QPushButton *theme=new QPushButton, *pause=new QPushButton("暂停显示"), *toggle=new QPushButton;
+    QPushButton *mode=new QPushButton, *remove=new QPushButton("移除"), *edit=new QPushButton("连接设置");
+    QLabel *badge=label({},"demo"), *details=label({},"muted");
     QLabel *status=label({},"muted");
     QLabel *indicator=label({},"live");
 
-    explicit Impl(Window *w):QObject(w) {
-        w->setWindowTitle("EmbWave    ·    Linux 设备监控    /    离线演示");
+    explicit Impl(Window *w):QObject(w),window(w) {
         w->setWindowIcon(waveIcon());
         w->setMinimumSize(1050,680);
         w->resize(QSize(1400,860).boundedTo(w->screen()->availableSize() - QSize(40,60)));
@@ -169,13 +180,26 @@ struct Window::Impl : QObject {
         brand->addWidget(label("EmbWave","heading"),1);
         tree->addLayout(brand);
         tree->addSpacing(12);
-        tree->addWidget(label("设备","section"));
-        for(int i=0;i<3;++i) {
-            auto *b=devices[i]=choice({},QString("device%1").arg(i),"side");
-            b->setIconSize(QSize(12,12));
-            tree->addWidget(b);
-            connect(b,&QPushButton::clicked,this,[this,i]{chooseDevice(i);});
-        }
+        auto *deviceHeader=new QHBoxLayout;
+        deviceHeader->addWidget(label("设备","section"),1);
+        auto *add=new QPushButton("＋ SSH");
+        add->setObjectName("addDevice");
+        add->setToolTip("添加 Linux 设备");
+        deviceHeader->addWidget(add);
+        tree->addLayout(deviceHeader);
+        auto *listArea=new QScrollArea;
+        listArea->setFrameShape(QFrame::NoFrame);
+        listArea->setMaximumHeight(230);
+        listArea->setWidgetResizable(true);
+        listArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto *listWidget=new QWidget;
+        listWidget->setLayout(deviceList);
+        deviceList->setContentsMargins(0,0,0,0);
+        deviceList->setAlignment(Qt::AlignTop);
+        listArea->setWidget(listWidget);
+        listWidget->setAutoFillBackground(false);
+        listArea->viewport()->setAutoFillBackground(false);
+        tree->addWidget(listArea,1);
         tree->addSpacing(12);
         tree->addWidget(label("工作区","section"));
         for(int i=0;i<2;++i) {
@@ -184,9 +208,25 @@ struct Window::Impl : QObject {
             connect(b,&QPushButton::clicked,this,[this,i]{workspace=i; navigate(2);});
         }
         tree->addStretch();
-        tree->addWidget(label("演示控制","muted"));
-        toggle->setObjectName("disconnectDemo");
+        tree->addSpacing(10);
+        details->setWordWrap(true);
+        details->setTextFormat(Qt::PlainText);
+        details->setObjectName("connectionDetails");
+        tree->addWidget(details);
+        auto *manage=new QHBoxLayout;
+        manage->addWidget(edit,1);
+        manage->addWidget(remove);
+        tree->addLayout(manage);
         tree->addWidget(toggle);
+        tree->addWidget(mode);
+        mode->setToolTip("切换数据源将重置当前页面和仪表盘布局，已连接的设备仍会在后台采集。");
+        mode->setObjectName("switchSource");
+        edit->setObjectName("editDevice");
+        remove->setObjectName("removeDevice");
+        connect(add,&QPushButton::clicked,this,[this]{login(-1);});
+        connect(edit,&QPushButton::clicked,this,[this]{login(current);});
+        connect(remove,&QPushButton::clicked,this,[this]{removeDevice();});
+        connect(mode,&QPushButton::clicked,this,[this]{switchMode(!live);});
         auto *main=new QVBoxLayout;
         main->setSpacing(0);
         split->addLayout(main,1);
@@ -203,7 +243,7 @@ struct Window::Impl : QObject {
         }
         connect(tabs,&QButtonGroup::idClicked,this,[this](int i){navigate(i);});
         bar->addStretch();
-        bar->addWidget(label("模拟数据","demo"));
+        bar->addWidget(badge);
         bar->addSpacing(6);
         bar->addWidget(indicator);
         bar->addSpacing(4);
@@ -216,19 +256,19 @@ struct Window::Impl : QObject {
         content->setContentsMargins(10,9,10,9);
         main->addLayout(content,1);
         pages->setObjectName("pages");
-        pages->addWidget(overview);
-        pages->addWidget(process);
-        pages->addWidget(dashboard);
         content->addWidget(pages);
         auto *foot=new QFrame;
         foot->setObjectName("status");
         auto *bottom=new QHBoxLayout(foot);
         bottom->setContentsMargins(12,4,12,4);
+        status->setTextFormat(Qt::PlainText);
+        status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bottom->addWidget(status,1);
-        bottom->addWidget(label("EmbWave   v0.1  ·  M1","muted"));
+        bottom->addWidget(label("EmbWave   v0.1  ·  M3","muted"));
         outer->addWidget(foot);
 
         auto *file=w->menuBar()->addMenu("文件");
+        file->addAction("添加 SSH 设备",add,&QPushButton::click)->setShortcut(QKeySequence("Ctrl+N"));
         file->addAction("退出",w,&QWidget::close);
         auto *view=w->menuBar()->addMenu("视图");
         for(int i=0;i<3;++i) {
@@ -239,36 +279,190 @@ struct Window::Impl : QObject {
         view->addAction("切换深浅主题",theme,&QPushButton::click);
         view->addAction("暂停 / 继续显示",pause,&QPushButton::click);
         auto *help=w->menuBar()->addMenu("帮助");
-        help->addAction("关于离线演示",w,[w]{
-            QMessageBox::information(w,"EmbWave","V0.1 · M1 离线演示\n\n三台模拟设备每秒更新，界面未连接任何主机。"
-                "\n点击设备切换来源，使用侧栏模拟断线。\n切换到仪表盘可编辑指标，本次会话内有效。");
+        help->addAction("关于 EmbWave",w,[w]{
+            QMessageBox::information(w,"EmbWave","V0.1 · M3    Linux 实时监控\n\n通过 SSH / SFTP 临时部署采集器，每秒接收一次快照。"
+                "\n离线演示使用独立的模拟数据。暂停仅冻结显示。\n凭据只在会话中使用，仪表盘布局在本次会话内有效。");
         });
         connect(theme,&QPushButton::clicked,this,[this]{applyTheme(!dark);});
         connect(pause,&QPushButton::toggled,this,[this](bool frozen){
             pause->setText(frozen?"继续显示":"暂停显示");
-            toggle->setDisabled(frozen);
-            if(!frozen) displayed=source.snapshot();
+            if(!frozen) sync();
             render();
         });
         connect(toggle,&QPushButton::clicked,this,[this]{
+            if(live) {
+                auto *s=sessions.at(current);
+                if(s->active()) s->stop(); else login(current);
+                return;
+            }
             source.setOnline(current,!source.snapshot().devices.at(current).online);
             displayed=source.snapshot();
             render();
         });
+        applyTheme(testing || settings.value("dark",true).toBool());
+        if(!testing) loadProfiles();
+        switchMode(!sessions.isEmpty());
+        connect(&timer,&QTimer::timeout,this,[this]{
+            if(live) return;
+            source.advance();
+            if(!pause->isChecked()) {sync(); render();}
+        });
+        timer.start(1000);
+    }
+
+    void resetPages() {
+        while(pages->count()) delete pages->widget(0);
+        pages->addWidget(overview=new OverviewPage);
+        pages->addWidget(process=new ProcessPage);
+        pages->addWidget(dashboard=new DashboardPage);
         overview->changeDevice=[this](int i){chooseDevice(i);};
         overview->showProcess=[this](int pid){navigate(1); if(pid) process->selectProcess(pid);};
         process->addToDashboard=[this](int i,const Process &p){
             navigate(2);
             dashboard->addProcess(i,p);
         };
-        applyTheme(qApp->property("testMode").toBool()?true:settings.value("dark",true).toBool());
-        displayed=source.snapshot();
+    }
+
+    void sync() {
+        if(!live) { displayed=source.snapshot(); return; }
+        displayed.devices.clear();
+        displayed.seconds=0;
+        for(auto *s:sessions) displayed.devices.append(s->device());
+    }
+
+    void switchMode(bool real, int index=0) {
+        live=real && !sessions.isEmpty();
+        current=live ? index : 0;
+        workspace=0;
+        const QSignalBlocker block(pause);
+        pause->setChecked(false);
+        pause->setText("暂停显示");
+        sync();
+        qDeleteAll(devices);
+        devices.clear();
+        for(int i=0;i<displayed.devices.size();++i) {
+            auto *b=choice({},QString("device%1").arg(i),"side");
+            b->setIconSize(QSize(12,12));
+            deviceList->addWidget(b);
+            devices.append(b);
+            connect(b,&QPushButton::clicked,this,[this,i]{chooseDevice(i);});
+        }
+        workspaces[0]->setText(live?"▦   实时监控":"▦   ADC 转发联调");
+        workspaces[1]->setText(live?"▦   进程联调":"▦   雷达点云");
+        toggle->setObjectName(live?"disconnectLive":"disconnectDemo");
+        mode->setText(live?"进入离线演示":"返回实机设备");
+        mode->setVisible(!sessions.isEmpty());
+        edit->setVisible(live);
+        remove->setVisible(live);
+        badge->setText(live?"SSH   实机":"模拟数据");
+        badge->setObjectName(live?"live":"demo");
+        badge->style()->unpolish(badge);
+        badge->style()->polish(badge);
+        window->setWindowTitle(live?"EmbWave    ·    Linux 设备监控    /    SSH":"EmbWave    ·    Linux 设备监控    /    离线演示");
+        resetPages();
         navigate(0);
-        connect(&timer,&QTimer::timeout,this,[this]{
-            source.advance();
-            if(!pause->isChecked()) {displayed=source.snapshot(); render();}
-        });
-        timer.start(1000);
+    }
+
+    void loadProfiles() {
+        const auto size=settings.beginReadArray("devices");
+        for(int i=0;i<size;++i) {
+            settings.setArrayIndex(i);
+            Profile p;
+            p.host=settings.value("host").toString();
+            p.port=settings.value("port",22).toUInt();
+            p.user=settings.value("user").toString();
+            p.alias=settings.value("alias").toString();
+            p.privateKey=settings.value("key").toString();
+            p.remoteDir=settings.value("dir").toString();
+            p.interfaceName=settings.value("interface").toString();
+            p.reconnect=settings.value("reconnect",true).toBool();
+            if(!p.host.isEmpty() && p.port && !p.user.isEmpty()) sessions.append(makeSession(p));
+        }
+        settings.endArray();
+    }
+
+    void saveProfiles() {
+        if(testing) return;
+        settings.remove("devices");
+        settings.beginWriteArray("devices",sessions.size());
+        for(int i=0;i<sessions.size();++i) {
+            settings.setArrayIndex(i);
+            const auto &p=sessions[i]->profile();
+            settings.setValue("host",p.host);
+            settings.setValue("port",p.port);
+            settings.setValue("user",p.user);
+            settings.setValue("alias",p.alias);
+            settings.setValue("key",p.privateKey);
+            settings.setValue("dir",p.remoteDir);
+            settings.setValue("interface",p.interfaceName);
+            settings.setValue("reconnect",p.reconnect);
+        }
+        settings.endArray();
+        settings.sync();
+    }
+
+    QString hostKey(const Profile &p) const {
+        return "trustedHosts/"+QString::fromLatin1(p.endpoint().toUtf8().toHex());
+    }
+
+    Session *makeSession(const Profile &p) {
+        auto *session=new Session(p,this);
+        session->changed=[this]{
+            if (!live) {
+                mode->setText(QString("返回实机设备 · %1 台在线").arg(std::count_if(
+                    sessions.cbegin(),sessions.cend(),[](auto *entry){return entry->device().online;})));
+                return;
+            }
+            if (!pause->isChecked()) sync();
+            render();
+        };
+        session->verify=[this,p](const QString &fp) {
+            if(!trustHost(window,p,fp)) return false;
+            if(!testing) {
+                settings.setValue(hostKey(p),fp);
+                settings.sync();
+            }
+            return true;
+        };
+        return session;
+    }
+
+    void login(int index) {
+        if(index>=0 && sessions.at(index)->active()) return;
+        auto input=askLogin(window,index<0 ? Profile{} : sessions.at(index)->profile(),index>=0);
+        if(!input) return;
+        const auto &p=input->profile;
+        for(int i=0;i<sessions.size();++i) {
+            const auto &existing=sessions.at(i)->profile();
+            if(i!=index && existing.endpoint()==p.endpoint()) {
+                QMessageBox::information(window,"已添加设备","此主机和端口已存在，请选择设备后使用连接设置。");
+                return;
+            }
+        }
+        if(index<0) {
+            sessions.append(makeSession(p));
+            index=sessions.size()-1;
+        } else if (sessions[index]->profile()==p) {
+            sessions[index]->start(std::move(input->secret),testing?QString():settings.value(hostKey(p)).toString());
+            return;
+        } else {
+            delete sessions[index];
+            sessions[index]=makeSession(p);
+        }
+        saveProfiles();
+        switchMode(true,index);
+        sessions[index]->start(std::move(input->secret),testing?QString():settings.value(hostKey(p)).toString());
+    }
+
+    void removeDevice() {
+        auto *s=sessions.at(current);
+        if(s->active()) return;
+        if(QMessageBox::question(window,"移除设备","移除所选设备的本地配置及已记录的指纹？本次仪表盘布局将重置。",
+                                 QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        if(!testing) settings.remove(hostKey(s->profile()));
+        delete sessions.takeAt(current);
+        saveProfiles();
+        switchMode(!sessions.isEmpty());
     }
 
     void applyTheme(bool value) {
@@ -289,23 +483,44 @@ struct Window::Impl : QObject {
     void render() {
         const int page=pages->currentIndex();
         int online=0;
-        for(int i=0;i<3;++i) {
+        for(int i=0;i<displayed.devices.size();++i) {
             const auto &d=displayed.devices.at(i);
             auto *b=devices[i];
-            if (b->icon().isNull() || b->property("online").toBool()!=d.online) {
-                b->setIcon(deviceIndicator(d.online));
-                b->setProperty("online",d.online);
+            const bool connected=live?sessions[i]->device().online:d.online;
+            if (b->icon().isNull() || b->property("online").toBool()!=connected) {
+                b->setIcon(deviceIndicator(connected));
+                b->setProperty("online",connected);
             }
-            b->setText(d.name + "\n" + (d.online ? d.ip : QStringLiteral("已离线")));
+            auto shortText=[b](QString s){return b->fontMetrics().elidedText(s,Qt::ElideRight,134).replace("&","&&");};
+            b->setText(shortText(d.name)+"\n"+shortText(live?sessions[i]->state():(connected?d.ip:QStringLiteral("已离线"))));
+            b->setToolTip(live?sessions[i]->profile().endpoint():d.ip);
             b->setChecked(i==current && page!=2);
-            online+=int(d.online);
+            online+=int(connected);
         }
         for(int i=0;i<2;++i) workspaces[i]->setChecked(page==2 && i==workspace);
         const auto &dev=displayed.devices.at(current);
-        toggle->setText((dev.online?"断开 ":"重连 ")+dev.name);
-        indicator->setText(pause->isChecked()?"已暂停":"●  1 s");
-        status->setText(QString("离线演示    |    %1 / 3 台在线    |    %2").arg(online)
-            .arg(pause->isChecked()?"画面暂停，后台持续采样":"采样周期 1 s"));
+        auto *s=live?sessions.at(current):nullptr;
+        const auto state=live?s->state():QStringLiteral("离线演示");
+        const bool active=live && s->active();
+        toggle->setText(live?(active?(s->device().online?"断开连接":"取消连接"):"连接设备"):
+                        (dev.online?"断开 ":"重连 ")+dev.name);
+        toggle->setEnabled(live?state!="正在断开":!pause->isChecked());
+        edit->setEnabled(!active);
+        remove->setEnabled(!active);
+        details->setText(live?(s->profile().host+"\n"+state):QStringLiteral("演示控制"));
+        indicator->setText(pause->isChecked()?"已暂停":live && !online?"未连接":"●  1 s");
+        auto message=pause->isChecked()?QStringLiteral("画面暂停，后台持续采样"):QStringLiteral("采样周期 1 s");
+        if(live && !pause->isChecked() && dev.online)
+            message=QString("1 s    |    采集器 PID %1    |    采样 %2 ms    |    帧 %3")
+                .arg(dev.collectorPid).arg(dev.sampleMs,0,'f',1).arg(dev.sequence);
+        status->setText(QString("%1    |    %2 / %3 台在线    |    %4").arg(state).arg(online)
+                        .arg(displayed.devices.size()).arg(message));
+        status->setToolTip(status->text());
+        window->setProperty("liveOnline",live && s->device().online);
+        window->setProperty("collectorPid",dev.collectorPid);
+        window->setProperty("liveSession",dev.sessionId);
+        window->setProperty("liveSeq",qulonglong(dev.sequence));
+        window->setProperty("connectionState",state);
         if(page==0) overview->refresh(displayed,current);
         else if(page==1) process->refresh(displayed,current);
         else dashboard->refresh(displayed,workspace);

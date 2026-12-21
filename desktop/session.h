@@ -1,0 +1,61 @@
+#pragma once
+
+#include "live_model.h"
+#include "ssh_transport.h"
+#include <QObject>
+#include <QMutex>
+#include <QTimer>
+#include <QThread>
+
+namespace monitor {
+
+struct Profile {
+    QString host, user, alias, privateKey, remoteDir, interfaceName;
+    quint16 port = 22;
+    bool reconnect = true;
+    bool operator==(const Profile&) const = default;
+    QString label() const { return alias.isEmpty() ? host : alias; }
+    QString endpoint() const { return QString("[%1]:%2").arg(host.toLower()).arg(port); }
+};
+
+// One SSH worker and one session-local history per device. All public calls
+// and UI callbacks run on the GUI thread.
+class Session final : public QObject {
+public:
+    explicit Session(Profile profile, QObject* parent = nullptr);
+    ~Session() override;
+    void start(QByteArray secret, QString fingerprint);
+    void stop();
+    bool active() const { return thread_ || retry_.isActive() || verifying_; }
+    const Device& device() const { return visible_; }
+    const Profile& profile() const { return profile_; }
+    const QString& state() const { return state_; }
+    std::function<void()> changed;
+    std::function<bool(const QString&)> verify;
+    std::function<SshResult(const SshConfig&,const SshCallbacks&)> transport = runSsh;
+
+private:
+    void attempt();
+    void finished();
+    void publish(QString state);
+    void queueFrame();
+    void receiveFrame();
+    void clearSecret();
+    Profile profile_;
+    SshConfig config_;
+    LiveModel model_;
+    Device visible_;
+    QThread* thread_ = nullptr;
+    QTimer retry_;
+    QString state_ = "未连接";
+    bool stopping_ = false, verifying_ = false;
+    int retries_ = 0, shortRuns_ = 0;
+    QMutex mutex_;
+    Device latest_;
+    bool queued_ = false;
+    SshResult result_{};
+    int frames_ = 0;
+    bool launched_ = false;
+};
+
+} // namespace monitor

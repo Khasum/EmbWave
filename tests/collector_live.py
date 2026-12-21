@@ -187,10 +187,37 @@ def broken_pipe(cmd):
         child.stdin.close()
 
 
+def managed_session(cmd):
+    for mode in ("stop", "eof", "invalid"):
+        child = sp.Popen(cmd + ["--managed", "--count", "0", "--interval-ms", "5000"],
+                         stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+        try:
+            check(select.select([child.stdout], [], [], 5)[0], "managed startup")
+            # Leave stdout undrained to also exercise stop during a partial write.
+            if mode == "stop":
+                child.stdin.write(b"PI")
+                child.stdin.flush()
+                time.sleep(0.03)
+                child.stdin.write(b"NG\nPING\nSTOP\n")
+                child.stdin.flush()
+            elif mode == "invalid":
+                child.stdin.write(b"NOPE\n")
+                child.stdin.flush()
+            else:
+                child.stdin.close()
+            check(child.wait(timeout=2) == int(mode == "invalid"), "managed " + mode)
+        finally:
+            stop(child)
+            child.stdin.close()
+            child.stdout.close()
+            child.stderr.close()
+
+
 def main():
     cmd = [sys.argv[1], "--format", "jsonl"]
     count, seen = snapshots(cmd)
     broken_pipe(cmd)
+    managed_session(cmd)
     invalid = sp.run(cmd + ["--count", "invalid"], timeout=3, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     check(invalid.returncode > 0, "invalid argument must be rejected")
     print("PASS: 3 snapshots, {} visible processes, sleep {}, broken pipe and invalid arguments".format(

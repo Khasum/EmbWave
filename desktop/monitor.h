@@ -11,7 +11,9 @@ namespace monitor {
 struct Process {
     QString name;
     int pid = 0;
-    qint64 started = 0; // seconds on the demo timeline; never use PID alone
+    qint64 started = 0; // live: start_ticks, demo: seconds on the demo timeline
+    qint64 runtimeSeconds = -1;
+    bool uncertain = false;
     QString user;
     double cpu = 0;
     double rssMiB = 0;
@@ -24,8 +26,20 @@ struct Process {
     QVector<double> cpuHistory, rssHistory;
 };
 
+struct Volume {
+    QString mountpoint;
+    double usedGB = 0, totalGB = 0;
+};
+
 struct Device {
     QString name, ip, arch, os;
+    bool live = false, processesComplete = true;
+    QString bootId, sessionId, interfaceName, hostname;
+    int collectorPid = 0;
+    quint64 sequence = 0;
+    double sampleMs = 0;
+    QList<Volume> volumes;
+    QStringList interfaces;
     bool online = true;
     double cpu = 0, memoryGB = 0, totalGB = 0, rx = 0, tx = 0;
     QString uptime;

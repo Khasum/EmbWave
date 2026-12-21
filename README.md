@@ -4,19 +4,20 @@ A real-time monitoring and visualization tool for embedded devices, featuring au
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.1 · M2 采集器** 已在 Jetson AGX Orin 和 x86_64 Ubuntu WSL2 上运行。Linux 端的 `embwave-collector` 通过标准输出提供系统、进程、网卡和文件系统快照。Windows 可通过命令行预览实机数据。**Qt 桌面程序仍为 M1 离线演示**，下方截图使用模拟数据。
+**V0.1 · M3 实机监控** 已在 Windows 上通过 SSH 连接 Jetson AGX Orin。桌面端自动识别 Linux 架构、临时部署采集器并接收 Protobuf 快照。设备总览、进程和仪表盘共用实机数据。变量 Watch 和高频波形仍属于后续规划。
 
-[采集器构建与预览](collector/README.md) · [Orin 与 x86_64 验证记录](docs/m2-validation.md) · [快照协议](protocol/snapshot.proto)
+[M3 连接指南与实测记录](docs/m3-ssh.md) · [采集器构建与预览](collector/README.md) · [M2 双架构验证](docs/m2-validation.md) · [快照协议](protocol/snapshot.proto)
 
-## M2 实时预览
+## 连接 Linux 设备
 
-已准备好对应架构的采集器后，在 Windows PowerShell 中从项目根目录运行下列命令。将 `user@device` 替换为目标账户和地址。脚本调用本机 OpenSSH，登录后在板端临时目录运行 10 帧并清理，认证信息由 SSH 处理。
+1. 启动本地试用目录下的 `dist\EmbWave-M3\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
+3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
+4. 网络中断后按配置重连。点击 **断开连接** 结束采集。保存的设备配置不含密码和口令，重开应用需主动连接。
 
-```powershell
-python tools/preview.py --target user@device --binary dist/EmbWave-M2/linux-arm64/embwave-collector --interface eth0 --process embwave --count 10
-```
+通过 Git 获取源码后需构建桌面端与目标架构采集器。程序会从可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector` 加载对应文件。采集器需要支持 M3 的 `--managed` 模式。
 
-## M1 桌面端
+## 离线演示
 
 ![EmbWave 设备总览，Qt 实际运行截图](docs/m1/overview.png)
 
@@ -24,7 +25,7 @@ python tools/preview.py --target user@device --binary dist/EmbWave-M2/linux-arm6
 
 ### 试用
 
-本机已构建时，双击 `dist\EmbWave-M1\EmbWave.exe` 即可。请保留同目录下的运行库、配置和插件子目录。通过 Git 获取源码后，需要先按下文构建。
+上方为 M1 离线截图。切换演示与实机模式会重置页面布局。实机会话在演示模式下继续采集，若需停止应先手动断开。
 
 1. 打开 **ADC 转发联调** 工作区。观察 Orin-01 的发送速率与 Linux-PC 的接收速率。初始曲线在约 20 秒前有一次从约 375 MB/s 降到约 288 MB/s 的波动。对照下方 `adc_forwarder` 的 CPU 峰值，悬停查看具体读数。该场景用于练习时间对照，无法据此判断真实故障原因。
 2. 选择 **Orin-01 → 进程**，搜索 `2750`。从启动起约 5 秒时，新的 `adc_test` 会复用旧 PID，再过约 12 秒退出。固定某个进程实例可在筛选列表时继续观察它。退出后的历史保留 60 秒。
@@ -41,7 +42,7 @@ python tools/preview.py --target user@device --binary dist/EmbWave-M2/linux-arm6
 
 ## 从源码构建桌面端
 
-桌面端需要 C++20、CMake 3.21 或更高版本和 Qt 6.5 或更高版本的 Core、Widgets 模块。默认启用测试，还需 Qt Test。下列 PowerShell 命令在项目根目录执行，适用于本机的 MSYS2 UCRT64、GCC 15.2、Qt 6.10.1 和 Ninja。
+桌面端需要 C++20、CMake 3.21+、Qt 6.5+ 的 Core、Widgets、Network 模块，以及 libssh2 开发包和 pkg-config。默认测试还需 Qt Test。CMake 优先使用已有的 Protobuf 与 protoc，缺失时会下载并校验固定版本的源包。下列 PowerShell 命令在项目根目录执行，已验证 MSYS2 UCRT64、GCC 15.2、Qt 6.10.1、libssh2 1.11.1 和 Ninja。
 
 ```powershell
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
@@ -55,7 +56,7 @@ ctest --test-dir build --output-on-failure
 
 ### 生成本地试用目录
 
-关闭正在运行的试用版后执行下列命令。脚本面向同一 MSYS2 前缀下的 MinGW、Qt、binutils，收集程序和插件依赖到 `dist\EmbWave-M1`，临时移除开发环境的搜索路径，调用 Windows 图形后端渲染主窗口后退出。输出目录仅供本地验证，未包含正式发布所需的安装程序和第三方许可清单。
+按照 [Linux 构建说明](collector/README.md) 分别编译两份采集器，复制到 `build/collectors/linux-arm64/` 和 `build/collectors/linux-x86_64/`。关闭试用版后运行下列脚本。脚本核验 ELF 架构和受控模式，将程序、插件、运行库和两份采集器放入 `dist\EmbWave-M3`，移除测试进程的开发工具搜索路径后尝试启动主窗口。该目录供本地验证，未包含安装程序和完整第三方许可清单。
 
 ```powershell
 .\packaging\stage-mingw.ps1
@@ -64,6 +65,7 @@ ctest --test-dir build --output-on-failure
 ### 测试与截图
 
 - `demo_source_test` 验证吞吐量异常、进程启动与退出、PID 复用、断线缺测、重连及历史容量。
+- `live_model` 和 `session_lifecycle` 验证实机协议、数据模型、主机身份与会话恢复。`ssh_ui_live` 在未提供专用实机测试环境时自动跳过，详见 [实机测试说明](docs/m3-ssh.md)。
 - `ui_smoke` 使用 Qt 离屏插件，验证页面切换、搜索与固定、编辑应用与取消、切换主题、跨页添加进程和模拟断线。设置下列变量后运行测试即可在构建目录生成截图。
 
 ```powershell
@@ -77,10 +79,12 @@ ctest --test-dir build -R ui_smoke --output-on-failure
 | --- | --- |
 | [desktop/monitor.h](desktop/monitor.h) 与 [monitor.cpp](desktop/monitor.cpp) | 设备和进程快照、模拟数据源、历史采样 |
 | [desktop/window.cpp](desktop/window.cpp) | 主窗口、主题、路由和定时刷新 |
+| [desktop/ssh_transport.cpp](desktop/ssh_transport.cpp) 与 [session.cpp](desktop/session.cpp) | SSH 认证、SFTP、部署、心跳和断线重连 |
+| [desktop/live_model.cpp](desktop/live_model.cpp) | Protobuf 校验、实机快照、缺测处理与进程实例历史 |
 | [desktop/overview.cpp](desktop/overview.cpp)、[process_page.cpp](desktop/process_page.cpp)、[dashboard_page.cpp](desktop/dashboard_page.cpp) | 三个页面及交互 |
 | [desktop/trend.cpp](desktop/trend.cpp) | QPainter 趋势图、游标与缺测处理 |
 | [collector](collector) 与 [protocol](protocol) | Linux 原生采样、差分、序列化与快照协议 |
 | [tools/preview.py](tools/preview.py) | 标准输入或单次 SSH 预览 |
 | [tests](tests) 与 [packaging](packaging) | 自动化验证和 Windows 本地运行目录生成 |
 
-下一步 M3 将在桌面端接入 SSH 认证、按架构选择程序、临时部署、协议握手与会话回收。自定义仪表盘的自由布局和持久化属于后续里程碑。变量 Watch 与高频示波器留待系统监控稳定后评估。详细范围见 [V0.1 设计说明书](docs/v0.1.md)。
+后续 M4 将深化多设备联调和系统指标展示。自定义仪表盘的自由布局和持久化、变量 Watch 及高频示波器留待后续里程碑。详细范围见 [V0.1 设计说明书](docs/v0.1.md)。

@@ -1,8 +1,8 @@
-# Build a local, self-contained Windows demo from a single MSYS2 MinGW prefix.
+# Stage a local Windows client and the two matching Linux collectors.
 # Run after a Release build. Keep the generated dist directory out of Git.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$dest = Join-Path $root 'dist\EmbWave-M1'
+$dest = Join-Path $root 'dist\EmbWave-M3'
 $qtpaths = (Get-Command qtpaths.exe -CommandType Application).Source
 $bin = & $qtpaths --binaries-dir
 $plugins = & $qtpaths --plugin-dir
@@ -20,6 +20,18 @@ function Copy-EmbWaveBinary([string]$source, [string]$name) {
     $pending.Enqueue($target)
 }
 
+foreach ($arch in 'linux-arm64','linux-x86_64') {
+    $source = Join-Path $root "build\collectors\$arch\embwave-collector"
+    if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing $source. Build the M3 collector for each architecture first." }
+    $elf = [System.IO.File]::ReadAllBytes($source)
+    $machine = if ($arch -eq 'linux-arm64') {183} else {62}
+    if ($elf.Length -lt 64 -or [BitConverter]::ToUInt32($elf,0) -ne 0x464c457f -or
+            $elf[4] -ne 2 -or $elf[5] -ne 1 -or [BitConverter]::ToUInt16($elf,18) -ne $machine -or
+            ![Text.Encoding]::ASCII.GetString($elf).Contains('--managed')) { throw "Wrong architecture or old collector in $source" }
+    $folder = Join-Path $dest "collectors\$arch"
+    New-Item -ItemType Directory -Path $folder -Force | Out-Null
+    Copy-Item -LiteralPath $source -Destination (Join-Path $folder 'embwave-collector') -Force
+}
 Copy-EmbWaveBinary (Join-Path $root 'build\EmbWave.exe') 'EmbWave.exe'
 foreach ($plugin in 'platforms\qwindows.dll', 'styles\qmodernwindowsstyle.dll') {
     $path = Join-Path $plugins $plugin

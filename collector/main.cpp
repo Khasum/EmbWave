@@ -6,6 +6,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
@@ -35,6 +36,7 @@ constexpr char help[] =
     "Usage: embwave-collector [--format jsonl|protobuf] [--count N] [--interval-ms N]\n"
     "  Default: one JSON line. --count 0 runs until stopped or output closes.\n"
     "  Interval: 500..5000 ms (default 1000). The first sample establishes baselines.\n"
+    "  --managed: exit on stdin EOF, STOP, or 15 s without a PING line.\n"
     "  Protobuf: uint32 big-endian length + embwave.v1.Snapshot, max 16 MiB.\n";
 
 uint32_t number(std::string_view arg) {
@@ -46,20 +48,50 @@ uint32_t number(std::string_view arg) {
     return value;
 }
 
-// Wait against an absolute monotonic deadline. Check for a closed reader
-// during the wait, even at the longest configured sampling interval.
-bool waitUntil(uint64_t deadline) {
-    while (!stopping) {
-        const auto now = monotonicNs();
-        if (now >= deadline) return true;
-        pollfd out{STDOUT_FILENO, 0, 0};
-        const auto ms = static_cast<int>((deadline - now + 999999) / 1000000);
-        const int ready = poll(&out, 1, ms);
-        if (ready < 0 && errno != EINTR) throw std::runtime_error("output poll failed");
-        if (ready > 0 && (out.revents & (POLLHUP | POLLERR | POLLNVAL))) return false;
+// Check control input while both sleeping and waiting for a blocked reader.
+// Only complete PING lines extend the lease. Unmanaged pipelines ignore stdin.
+class Control {
+    static constexpr uint64_t lease = 15000000000ULL;
+    uint64_t expires_ = 0;
+    std::string line_;
+    bool readCommands() {
+        char bytes[128];
+        const auto n = read(STDIN_FILENO, bytes, sizeof bytes);
+        if (n <= 0) return n < 0 && errno == EINTR;
+        for (ssize_t i = 0; i < n; ++i) {
+            if (bytes[i] == '\n') {
+                if (line_ == "STOP") return false;
+                if (line_ != "PING") throw std::runtime_error("invalid control command");
+                expires_ = monotonicNs() + lease;
+                line_.clear();
+            } else {
+                if (line_.size() >= 4) throw std::runtime_error("invalid control command");
+                line_ += bytes[i];
+            }
+        }
+        return true;
     }
-    return false;
-}
+public:
+    explicit Control(bool managed) : expires_(managed ? monotonicNs() + lease : 0) {}
+    bool waitUntil(uint64_t deadline, bool writable = false) {
+        while (!stopping) {
+            const auto now = monotonicNs();
+            if (expires_ && now >= expires_) throw std::runtime_error("heartbeat timeout");
+            if (now >= deadline) return true;
+            pollfd fds[]{{STDOUT_FILENO, short(writable ? POLLOUT : 0), 0},
+                         {expires_ ? STDIN_FILENO : -1, POLLIN, 0}};
+            const auto end = expires_ ? std::min(deadline, expires_) : deadline;
+            const int ready = poll(fds, 2, static_cast<int>((end - now + 999999) / 1000000));
+            if (ready < 0 && errno != EINTR) throw std::runtime_error("channel poll failed");
+            if (ready <= 0) continue;
+            if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) return false;
+            if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return false;
+            if ((fds[1].revents & POLLIN) && !readCommands()) return false;
+            if (fds[0].revents & POLLOUT) return true;
+        }
+        return false;
+    }
+};
 
 class Output {
     int flags_ = fcntl(STDOUT_FILENO, F_GETFL);
@@ -69,7 +101,7 @@ public:
             throw std::runtime_error("cannot initialize stdout");
     }
     ~Output() { fcntl(STDOUT_FILENO, F_SETFL, flags_); }
-    bool send(std::string_view frame) const {
+    bool send(std::string_view frame, Control& control) const {
         const auto deadline = monotonicNs() + 15000000000ULL;
         while (!frame.empty() && !stopping) {
             const auto n = write(STDOUT_FILENO, frame.data(), frame.size());
@@ -82,9 +114,7 @@ public:
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 const auto now = monotonicNs();
                 if (now >= deadline) throw std::runtime_error("output timeout after 15s");
-                pollfd out{STDOUT_FILENO, POLLOUT, 0};
-                const int result = poll(&out, 1, static_cast<int>((deadline - now + 999999) / 1000000));
-                if (result < 0 && errno != EINTR) throw std::runtime_error("output poll failed");
+                if (!control.waitUntil(deadline, true)) return false;
                 continue;
             }
             throw std::runtime_error("write to stdout failed");
@@ -96,8 +126,10 @@ public:
 int run(int argc, char** argv) {
     uint32_t interval_ms = 1000, count = 1;
     Format format = Format::JsonLines;
+    bool managed = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
+        if (arg == "--managed") { managed = true; continue; }
         if (arg == "--help" || arg == "-h") { std::fputs(help, stdout); return 0; }
         if (arg == "--version") { std::puts("embwave-collector " EMBWAVE_VERSION); return 0; }
         if (++i >= argc) throw std::invalid_argument("unknown option or missing value");
@@ -114,13 +146,14 @@ int run(int argc, char** argv) {
         throw std::invalid_argument("redirect binary output to a file or pipe (SSH without PTY)");
 
     handleSignals();
+    Control control(managed);
     Output output;
     Sampler sampler(interval_ms);
     const uint64_t period = interval_ms * 1000000ULL;
     uint64_t next = monotonicNs(), skipped = 0;
     for (uint64_t i = 0; !stopping && (!count || i < count); ++i) {
-        if (!waitUntil(next)) break;
-        if (!output.send(encode(sampler.sample(skipped), format))) break;
+        if (!control.waitUntil(next)) break;
+        if (!output.send(encode(sampler.sample(skipped), format), control)) break;
         next += period;
         const uint64_t now = monotonicNs();
         if (now > next) {

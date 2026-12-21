@@ -71,7 +71,6 @@ Testing/
 /build*/
 /out/
 /dist/
-.cache/
 *.user
 CMakeUserPresets.json
 __pycache__/
