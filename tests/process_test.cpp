@@ -1,0 +1,107 @@
+#include "process.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define CHECK(condition) do { if (!(condition)) { \
+    std::cerr << "process_test:" << __LINE__ << " failed: " #condition "\n"; return 1; \
+} } while (false)
+
+namespace {
+
+struct Fixture {
+    char path[64] = "/tmp/embwave-process-test-XXXXXX";
+    std::string root;
+    Fixture() {
+        if (!mkdtemp(path)) throw std::runtime_error("mkdtemp failed");
+        root = path;
+    }
+    ~Fixture() {
+        for (const char *pid : {"/7", "/42"}) {
+            unlink((root + pid + "/stat").c_str());
+            unlink((root + pid + "/status").c_str());
+            rmdir((root + pid).c_str());
+        }
+        rmdir(root.c_str());
+    }
+    bool write(const std::string &file, const std::string &text) const {
+        std::ofstream stream(root + file);
+        stream << text;
+        stream.close();
+        return bool(stream);
+    }
+};
+
+std::string row(int pid, uint64_t ticks, uint64_t start = 4294967298ULL, int rss = 10) {
+    return std::to_string(pid) + " (a b) (X)\ny)) S 2 3 4 0 -1 1 2 3 4 5 " +
+           std::to_string(ticks) + " 10 999999 8000 20 -5 12 0 " +
+           std::to_string(start) + " 5000000000 " + std::to_string(rss) + " 123\n";
+}
+
+} // namespace
+
+int main() {
+    Fixture fs;
+    CHECK(mkdir((fs.root + "/42").c_str(), 0700) == 0);
+    CHECK(fs.write("/42/stat", row(42, 5000000000ULL)));
+    CHECK(fs.write("/42/status", "Name:\tworker\nUid:\t1001\t2002\t1001\t1001\n"));
+    embwave::ProcessSampler sample(250, 65536, fs.root);
+    auto first = sample.sample(0);
+    CHECK(first.complete && first.skipped == 0 && first.processes.size() == 1);
+    const auto &p = first.processes.front();
+    CHECK(p.pid == 42 && p.ppid == 2 && p.name == "a b) (X)\ny)" && p.state == "S");
+    CHECK(p.uid == 2002 && p.threads == 12 && !p.cpu_pct);
+    CHECK(p.rss_bytes == 655360 && p.virt_bytes == 5000000000ULL);
+    CHECK(p.start_ticks == 4294967298ULL && p.cpu_ticks == 5000000010ULL);
+
+    // 250 ticks over 0.5 s at 250 Hz means two busy cores.
+    CHECK(fs.write("/42/stat", row(42, 5000000250ULL)));
+    auto second = sample.sample(500000000);
+    CHECK(second.complete && second.processes.front().cpu_pct == 200.0);
+    CHECK(sample.sample(500000000).processes.at(0).cpu_pct == std::nullopt);
+    CHECK(sample.sample(1000000000).processes.at(0).cpu_pct == 0.0);
+    CHECK(fs.write("/42/stat", row(42, 5000000400ULL, 4294967299ULL)));
+    CHECK(!sample.sample(1500000000).processes.at(0).cpu_pct); // Reused PID.
+    CHECK(fs.write("/42/stat", row(42, 0, 4294967299ULL)));
+    CHECK(!sample.sample(2000000000).processes.at(0).cpu_pct); // Decreasing counter.
+    CHECK(fs.write("/42/stat", row(42, 5, 4294967299ULL)));
+    const auto rate = sample.sample(2600000000).processes.at(0).cpu_pct;
+    CHECK(rate && std::abs(*rate - 100.0 / 30.0) < 1e-6);
+
+    CHECK(mkdir((fs.root + "/7").c_str(), 0700) == 0);
+    auto missing = sample.sample(3000000000);
+    CHECK(!missing.complete && missing.skipped == 1 && missing.processes.size() == 1);
+    CHECK(fs.write("/7/stat", row(7, 20)));
+    auto partial = sample.sample(3500000000);
+    CHECK(partial.complete && partial.processes.size() == 2);
+    CHECK(partial.processes.at(0).pid == 7 && !partial.processes.at(0).uid);
+    CHECK(fs.write("/42/stat", "42 (partial) S 0"));
+    CHECK(!sample.sample(4000000000).complete);
+    CHECK(fs.write("/42/stat", row(42, 12, 4294967299ULL)));
+    CHECK(!sample.sample(4500000000).processes.at(1).cpu_pct);
+    CHECK(fs.write("/7/stat", row(8, 20))); // Wrong PID.
+    CHECK(sample.sample(5000000000).skipped == 1);
+    CHECK(fs.write("/7/stat", row(7, 20, 100, -1)));
+    CHECK(sample.sample(5500000000).skipped == 1);
+    CHECK(!embwave::ProcessSampler(100, 4096, fs.root + "/absent").sample(1).complete);
+    CHECK(!embwave::ProcessSampler(0, 4096, fs.root).sample(1).complete);
+    CHECK(!embwave::ProcessSampler(100, 0, fs.root).sample(1).complete);
+
+    // Check the actual procfs and effective identity on the target platform.
+    embwave::ProcessSampler live(sysconf(_SC_CLK_TCK), sysconf(_SC_PAGESIZE));
+    const auto scan = live.sample(1);
+    const auto me = std::find_if(scan.processes.begin(), scan.processes.end(),
+                                 [](const auto &proc) { return proc.pid == getpid(); });
+    CHECK(me != scan.processes.end());
+    CHECK(me->ppid == getppid() && me->uid == geteuid() && me->threads > 0);
+    CHECK(!me->cpu_pct && !me->name.empty() && me->virt_bytes > 0);
+    return 0;
+}

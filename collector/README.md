@@ -1,0 +1,81 @@
+# embwave-collector · M2
+
+在 Linux x86_64 和 AArch64 上以前台普通用户进程运行。一次启动对应一个采集会话。读取 procfs、sysfs 和本地挂载点，无需更改业务程序。采集器不打开监听端口，不读取完整命令行、环境变量、业务报文或其他进程内存。
+
+## 在目标 Linux 上构建
+
+要求 C++17、CMake 3.16 及以上版本。已验证 GCC 9.4 与 13.3。Linux 根工程默认仅构建采集器，Qt 桌面端由 `EMBWAVE_BUILD_DESKTOP` 控制。以下命令从仓库根目录运行，兼容 Orin 上的 CMake 3.16。
+
+```sh
+cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
+cmake --build build-linux --parallel 2
+(cd build-linux && ctest --output-on-failure)
+build-linux/collector/embwave-collector --version
+build-linux/collector/embwave-collector --count 3 --interval-ms 1000
+```
+
+只复制 `collector/` 目录到目标机也能单独构建。在该目录运行下列命令，无需 Python、Qt 或 Protobuf 开发包。
+
+```sh
+cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 2
+./build/embwave-collector --help
+```
+
+跨机传输源文件时，先检查两台机器的时钟。如果压缩包里的修改时间超前，可将源码提取到新的临时目录，使用 `tar -mxf` 采用目标机当前时间。传输 ELF 文件后若丢失执行位，可使用 `chmod 700 embwave-collector`。
+
+## 输出和预览
+
+| 参数 | 行为 |
+| --- | --- |
+| `--count N` | 默认 1。0 表示持续采集，直至收到停止信号或输出断开 |
+| `--interval-ms N` | 全量快照周期，500～5000 毫秒，默认 1000。文件系统按至少 10 秒间隔刷新 |
+| `--format jsonl` | 默认格式，每行一个 UTF-8 JSON 对象，原始计数值使用整数 |
+| `--format protobuf` | stdout 二进制流，需使用无伪终端的管道或文件重定向 |
+| `--version`、`--help` | 版本与用法 |
+
+首帧只建立差分基线，速率从第二帧开始出现。JSONL 的缺测标为 `null`，命令行预览显示 `-`。标准错误仅用于诊断。退出码 0 表示正常结束、停止或读端关闭，1 表示运行故障，2 表示参数错误。
+
+**Linux 本地预览** 可在项目根目录执行下列命令。预览工具需要 Python 3.8 以上版本，仅使用标准库。
+
+```sh
+build-linux/collector/embwave-collector --count 10 | python3 tools/preview.py --interface eth0 --process embwave
+```
+
+**Windows 远程预览** 需要本机 Python 和 OpenSSH。指定已编译的 Linux 目标文件，首次连接请核对 SSH 主机指纹。可用 `--known-hosts FILE` 限定已核对的密钥文件并拒绝未知密钥。临时目录在设备 `/tmp` 下，需要可写、允许执行。命令默认采 10 帧，远程预览的 `--count` 范围为 1～3600。脚本在设备端使用 shell 临时文件，结束时尝试清理，中断后应检查是否有本会话残留。
+
+```powershell
+python tools/preview.py --target user@device --binary dist/EmbWave-M2/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
+```
+
+将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M2/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+
+## 快照语义
+
+- 每帧带版本、会话标识、序号、单调时钟纳秒、实际经过时间及配置周期。只在同一会话内做差分。过期的采样时隙跳过并计数。每帧重复主机元数据，便于独立分析。
+- 整机和分核 CPU 取八项 tick 增量之和，扣除 idle 和 iowait，guest 不重复计入。原始数组及分项比例的顺序见 [snapshot.proto](../protocol/snapshot.proto)。分核峰值由 PC 对历史窗口计算。
+- 系统已用内存采用 MemTotal 减 MemAvailable，缓存取 Cached。Swap 总量为零和字段不可用分别表示。字节数使用目标机页大小及内核报告的 KiB 换算。
+- 进程身份用设备、Boot ID、PID 和启动 tick 共同确定。Boot ID 不可用时只在本会话比较。启动后秒数可用 `uptime_sec - start_ticks / clock_ticks` 求得。CPU 仅统计自身 utime 和 stime，每个满载逻辑核为 100%。UID 为有效 UID，名称来自 comm，RSS 为内核近似值，VIRT 单列。
+- `processes_complete=false` 表示全量遍历未完成或枚举到的进程有漏读。PC 不应据此推断退出。UID 缺失不会单独使名单失效。账户的 procfs 可见性决定进程范围。相邻采样之间的短进程可能被漏掉。
+- 按网卡分别返回 RX、TX、包、错误和丢弃累计量。速率为字节增量除以单调时间差。首次、接口改变或计数倒退时重建相应基准。MB/s 除数为 1,000,000，Mbit/s 除数为 125,000。SSH 流量也可能计入业务网卡，网卡吞吐量不能等同于某个进程的吞吐量。
+- 文件系统按本地类型白名单读取，避免遍历网络、FUSE、autofs 和常见伪挂载。容量使用 statvfs，已用为总块数减空闲块数，可用取非特权用户可用块数。百分比是已用除以总量，受保留块影响可与 df 不同。读取错误附原因并省略容量。缓存时间见 `filesystems_sample_ns`。不要跨绑定挂载累加。
+- `sample_us` 为读取快照耗时，不含编码、写出和 SSH。自身 CPU 和 RSS 取自同批进程表。同步发送时无额外发送队列，`dropped_snapshots` 为 0，`skipped_intervals` 单独记录调度跳过的周期。输出管道持续堵塞约 15 秒会报错退出。M3 再引入双向心跳和配置。
+
+## Protobuf 互操作验证
+
+[snapshot.proto](../protocol/snapshot.proto) 定义 M2 的单向快照。每帧开头为 4 字节大端无符号长度，接下来是对应长度的 Protobuf 负载，上限 16 MiB。字段缺失表示无有效值，重复项缺失解析为空列表。采集器仅编码 schema 需要的字段类型。用独立生成的解码器复核，避免板端引入运行库。JSONL 为诊断格式，保持原始数值类型。
+
+下例在有 Python、grpcio-tools 和 protobuf 的 Linux 开发环境执行。正式采集器无需这些 Python 依赖。
+
+```sh
+mkdir -p build-linux/generated
+python3 -m grpc_tools.protoc -Iprotocol --python_out=build-linux/generated protocol/snapshot.proto
+build-linux/collector/encode_test build-linux/pair.bin build-linux/pair.jsonl
+PYTHONPATH=build-linux/generated python3 tests/proto_check.py build-linux/pair.bin --jsonl build-linux/pair.jsonl
+build-linux/collector/embwave-collector --format protobuf --count 31 > build-linux/live.bin
+PYTHONPATH=build-linux/generated python3 tests/proto_check.py build-linux/live.bin
+```
+
+配对样本刻意包含非法 UTF-8、控制字符、64 位整数边界和失效挂载，只用于解码比对。性能统计请使用正常连续采样文件。真实快照包含进程名、主机及地址等信息，避免提交到仓库或公开发送。
+
+可选的 [load_probe.py](../tests/load_probe.py) 仅在空闲测试机上手动运行。以可写本地临时目录为工作路径，执行 `python3 /path/to/tests/load_probe.py /path/to/embwave-collector`。它会短暂启动一到两个低优先级压缩线程，触碰约 8 MiB 内存，并分配和回收 2 MiB 临时文件空间。详见 [M2 实测记录](../docs/m2-validation.md)。

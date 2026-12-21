@@ -1,0 +1,46 @@
+#pragma once
+
+#include "mounts.h"
+#include "process.h"
+#include "system.h"
+
+namespace embwave {
+
+struct Host {
+    std::string arch, hostname, boot_id, kernel, os, cpu_model, board;
+    long clock_ticks = 0, page_size = 0;
+};
+
+struct Snapshot {
+    Host host;
+    std::string session_id;
+    uint64_t seq = 0, monotonic_ns = 0;
+    std::optional<uint64_t> elapsed_ns;
+    uint32_t interval_ms = 0;
+    uint32_t pid = 0;
+    std::optional<uint64_t> rss_bytes;
+    std::optional<double> cpu_pct;
+    uint64_t sample_us = 0, skipped_intervals = 0;
+    uint64_t thread_count = 0, filesystems_sample_ns = 0;
+    SystemSample system;
+    ProcessScan tasks;
+    MountScan storage;
+};
+
+uint64_t monotonicNs();
+
+class Sampler {
+public:
+    explicit Sampler(uint32_t interval_ms);
+    const Snapshot& sample(uint64_t skipped_intervals);
+private:
+    Snapshot data_;
+    SystemSampler system_;
+    ProcessSampler processes_;
+};
+
+enum class Format { JsonLines, Protobuf };
+inline constexpr size_t max_frame_bytes = 16 * 1024 * 1024;
+std::string encode(const Snapshot& snapshot, Format format);
+
+} // namespace embwave

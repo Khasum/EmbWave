@@ -1,0 +1,230 @@
+#include "monitor.h"
+
+#include <QTime>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+
+namespace monitor {
+namespace {
+constexpr qint64 start = 200000;
+constexpr int samples = 61;
+constexpr double gap = std::numeric_limits<double>::quiet_NaN();
+
+struct Board {
+    const char *name;
+    int cores, uptime;
+    double cpu, ram, capacity, rx, tx;
+    const char *worker, *transport;
+};
+
+constexpr std::array boards{
+    Board{"Orin-01", 12, 45378, 38.2, 8.2, 32, 2.1, 374.8, "adc_forwarder", "tcp_sender"},
+    Board{"Orin-02", 8, 31522, 57.6, 6.4, 16, 198.5, 0.8, "radar_proc", "tcp_receiver"},
+    Board{"Linux-PC", 16, 195120, 24.1, 18.2, 64, 374.6, 1.6, "adc_receiver", "data_writer"}
+};
+
+struct Task {
+    const char *name;
+    int pid, age, threads;
+    double cpu, rss;
+};
+
+constexpr Task tasks[] = {
+    {"adc_forwarder", 2831, 756, 8, 82.6, 128},
+    {"tcp_sender", 2833, 755, 4, 34.2, 64},
+    {"data_parser", 2840, 754, 6, 23.1, 96},
+    {"recorder", 3125, 8, 3, 12.5, 52},
+    {"Xorg", 1082, 27000, 6, 3.4, 88},
+    {"embwave-collector", 2601, 908, 5, 1.2, 16},
+    {"gnome-shell", 1584, 26800, 16, 0.8, 264},
+    {"sshd", 1024, 28000, 1, 0.5, 8},
+    {"irqbalance", 856, 28100, 2, 0.4, 4},
+    {"journald", 385, 28400, 1, 0.3, 27},
+    {"systemd", 1, 0, 1, 0.2, 12},
+    {"dbus-daemon", 722, 28200, 1, 0.1, 4},
+    {"cron", 894, 28300, 1, 0.1, 3},
+    {"bash", 2301, 1135, 1, 0.0, 6},
+    {"rsyslogd", 854, 28160, 4, 0.0, 7}
+};
+constexpr Task transient{"adc_test", 2750, 0, 2, 16.8, 44};
+
+void push(QVector<double> &v, double point) {
+    if (v.size() >= samples)
+        v.removeFirst();
+    v.append(point);
+}
+
+// Deterministic samples shared by both ends of the transfer and the CPU curves.
+// The first dip is visible 20 seconds before the initial viewport's right edge.
+double pulse(qint64 now) {
+    const double dt = std::remainder(double(now - start + 20), 60.0);
+    return std::exp(-0.46 * dt * dt);
+}
+
+double variation(qint64 now, int channel) {
+    const auto t = now - start;
+    return 0.6 * std::sin(t * (2.73 + channel * 0.17)) +
+           0.4 * std::sin(t * (0.93 + channel * 0.09));
+}
+
+void sampleDevice(Device &d, int index, qint64 now) {
+    const auto &b = boards[index];
+    if (d.online) {
+        const qint64 uptime = b.uptime + now - start;
+        d.uptime = (uptime >= 86400 ? QStringLiteral("%1d ").arg(uptime / 86400) : QString())
+                 + QTime(0, 0).addSecs(int(uptime % 86400)).toString("HH:mm:ss");
+        const double event = pulse(now);
+        const double noise = variation(now, index);
+        d.cpu = b.cpu + 4 * noise;
+        d.memoryGB = b.ram + 0.18 * std::sin((now - start) / 30.0);
+        d.rx = b.rx + noise * 0.3;
+        d.tx = b.tx + noise * 0.3;
+        if (index == 0) {
+            d.cpu += (83 - d.cpu) * event;
+            d.tx += (284.6 - d.tx) * event;
+        } else if (index == 2) {
+            d.rx += (284.3 - d.rx) * event;
+        }
+    }
+    push(d.cpuHistory, d.online ? d.cpu : gap);
+    push(d.memoryHistory, d.online ? d.memoryGB : gap);
+    push(d.rxHistory, d.online ? d.rx : gap);
+    push(d.txHistory, d.online ? d.tx : gap);
+
+    // Keep the core count and the rolling window consistent with the host chart.
+    if (d.online) {
+        d.corePeaks.fill(0, b.cores);
+        for (qsizetype j = 0; j < d.cpuHistory.size(); ++j) {
+            if (!std::isfinite(d.cpuHistory[j]))
+                continue;
+            const auto t = now - start - (d.cpuHistory.size() - 1 - j);
+            for (int core = 0; core < b.cores; ++core) {
+                const double phase = (core - 3) * 6.28318530718 / b.cores + 0.04 * (t + 20);
+                const double load = d.cpuHistory[j] + 15.6 * std::cos(phase);
+                d.corePeaks[core] = std::max(d.corePeaks[core], load);
+            }
+        }
+    }
+}
+
+void sampleProcess(Process &p, const Task &task, int index, qint64 now, bool online) {
+    if (p.exited)
+        return;
+    const bool available = online && now >= p.started;
+    if (available) {
+        const double v = variation(now, task.pid % 17 + index);
+        p.cpu = task.cpu * (1 + v * 0.07);
+        p.rssMiB = task.rss + std::round(2 * std::sin((now - start) / 25.0));
+        if (index == 0 && task.pid == 2831)
+            p.cpu += (100 - p.cpu) * pulse(now);
+        if (index == 0 && task.pid == 2833)
+            p.cpu += (27 - p.cpu) * pulse(now);
+        p.fresh = now - p.started < 10;
+    }
+    push(p.cpuHistory, available ? p.cpu : gap);
+    push(p.rssHistory, available ? p.rssMiB : gap);
+}
+
+Process createProcess(const Task &task, int index, qint64 now) {
+    Process p;
+    const auto &b = boards[index];
+    p.name = QString::fromLatin1(task.pid == 2831 ? b.worker :
+                                 task.pid == 2833 ? b.transport : task.name);
+    p.pid = task.pid;
+    p.started = now - (task.pid == 1 ? b.uptime : task.age);
+    p.user = task.pid <= 1082 ? "root" : (index == 2 ? "dev" : "nvidia");
+    p.threads = task.threads;
+    p.state = task.pid >= 2601 ? QStringLiteral("运行") : QStringLiteral("休眠");
+    p.parentPid = task.pid == 1 ? 0 : task.pid >= 2601 ? 2301 : 1;
+    p.path = (task.pid >= 2750 ? QStringLiteral("/opt/%1/").arg(index == 1 ? "radar" : "adc")
+                               : QStringLiteral("/usr/bin/")) + p.name;
+    for (int ago = samples - 1; ago >= 0; --ago)
+        sampleProcess(p, task, index, now - ago, true);
+    return p;
+}
+
+QString logEvent(qint64 now, const Process &p) {
+    const auto time = QTime(14, 32, 20).addSecs(int((now - start) % 86400));
+    return QStringLiteral("%1   %2 %3    PID %4")
+        .arg(time.toString("HH:mm:ss"), p.name,
+             p.exited ? QStringLiteral("已退出") : QStringLiteral("已启动")).arg(p.pid);
+}
+
+void stopProcess(Process &p) {
+    p.exited = true;
+    p.fresh = false;
+    p.state = QStringLiteral("已退出");
+}
+} // namespace
+
+DemoSource::DemoSource() {
+    data_.seconds = start;
+    for (int i = 0; i < int(boards.size()); ++i) {
+        Device d;
+        d.name = QString::fromLatin1(boards[i].name);
+        d.ip = QStringLiteral("192.168.1.%1").arg(101 + i);
+        d.arch = i == 2 ? "x86_64" : "ARM64";
+        d.os = i == 2 ? "Ubuntu 24.04" : "Ubuntu 22.04";
+        d.totalGB = boards[i].capacity;
+        for (int ago = samples - 1; ago >= 0; --ago)
+            sampleDevice(d, i, start - ago);
+        for (const auto &task : tasks)
+            d.processes.append(createProcess(task, i, start));
+        d.events.append(logEvent(start - tasks[3].age, d.processes[3]));
+        if (i == 0) {
+            Task previous = transient;
+            previous.age = 113;
+            auto p = createProcess(previous, i, start - 15);
+            stopProcess(p);
+            taskExits_.insert(p.started, start - 15);
+            d.events.append(logEvent(start - 15, p));
+            d.processes.append(p);
+        }
+        data_.devices.append(std::move(d));
+    }
+}
+
+void DemoSource::advance() {
+    const auto now = ++data_.seconds;
+    for (int i = 0; i < data_.devices.size(); ++i) {
+        auto &d = data_.devices[i];
+        sampleDevice(d, i, now);
+        for (qsizetype n = 0; n < d.processes.size(); ++n) {
+            const Task &spec = n < qsizetype(std::size(tasks)) ? tasks[n] : transient;
+            sampleProcess(d.processes[n], spec, i, now, d.online);
+        }
+    }
+
+    auto &d = data_.devices[0];
+    d.processes.removeIf([this, now](const Process &p) {
+        if (!p.exited || now - taskExits_.value(p.started) < 60)
+            return false;
+        taskExits_.remove(p.started);
+        return true;
+    });
+    // Never infer a task exit from a lost connection. Only the demo timer
+    // creates process events, and pauses whenever its device is offline.
+    if (!d.online || --taskCountdown_ > 0)
+        return;
+    if (d.processes.last().pid == transient.pid && !d.processes.last().exited) {
+        auto &p = d.processes.last();
+        stopProcess(p);
+        taskExits_.insert(p.started, now);
+        taskCountdown_ = 55;
+    } else {
+        d.processes.append(createProcess(transient, 0, now));
+        taskCountdown_ = 12;
+    }
+    d.events.prepend(logEvent(now, d.processes.last()));
+    if (d.events.size() > 32)
+        d.events.removeLast();
+}
+
+void DemoSource::setOnline(int index, bool online) {
+    if (index >= 0 && index < data_.devices.size())
+        data_.devices[index].online = online;
+}
+
+} // namespace monitor

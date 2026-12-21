@@ -1,0 +1,65 @@
+#pragma once
+
+#include "monitor.h"
+#include <QColor>
+#include <QWidget>
+#include <functional>
+
+namespace monitor {
+
+struct Series {
+    QString label;
+    QColor color;
+    QVector<double> values;
+};
+
+class Trend final : public QWidget {
+public:
+    explicit Trend(QWidget *parent = nullptr);
+    void setData(QString title, QString reading, QList<Series> lines,
+                 double low, double high, QString unit = QString());
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void leaveEvent(QEvent *) override;
+private:
+    QString title_, reading_, unit_;
+    QList<Series> lines_;
+    double low_ = 0, high_ = 100;
+    int cursor_ = -1;
+};
+
+inline const QColor blue("#469eff"), violet("#b28cff"), teal("#10cbbb"), amber("#ffb54a");
+
+class ProcessPage : public QWidget {
+public:
+    explicit ProcessPage(QWidget *parent = nullptr);
+    void refresh(const Snapshot &snapshot, int currentDevice);
+    void selectProcess(int pid);
+    std::function<void(int, const Process &)> addToDashboard;
+private:
+    struct Impl;
+    Impl *ui_;
+};
+
+class DashboardPage : public QWidget {
+public:
+    explicit DashboardPage(QWidget *parent = nullptr);
+    void refresh(const Snapshot &snapshot, int workspace);
+    void addProcess(int device, const Process &process);
+private:
+    struct Impl;
+    Impl *ui_;
+};
+
+class OverviewPage : public QWidget {
+public:
+    explicit OverviewPage(QWidget *parent = nullptr);
+    void refresh(const Snapshot &snapshot, int currentDevice);
+    std::function<void(int)> changeDevice;
+    std::function<void(int)> showProcess;
+private:
+    struct Impl;
+    Impl *ui_;
+};
+} // namespace monitor

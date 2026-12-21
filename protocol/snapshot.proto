@@ -1,0 +1,112 @@
+syntax = "proto2";
+package embwave.v1;
+
+// stdout: 4-byte big-endian payload length, then one serialized Snapshot.
+// Only valid readings are present. Repeated series are empty without a baseline.
+message Snapshot {
+  optional uint32 schema_version = 1;
+  optional string session_id = 2;
+  optional uint64 seq = 3;
+  optional uint64 monotonic_ns = 4;
+  optional uint64 elapsed_ns = 5;
+  optional uint32 interval_ms = 6;
+  optional Host host = 7;
+  optional Collector collector = 8;
+  optional double uptime_sec = 9;
+  repeated double load = 10;
+  optional uint32 online_cpus = 11;
+  repeated Cpu cpus = 12;
+  optional Memory memory = 13;
+  repeated Interface interfaces = 14;
+  repeated Process processes = 15;
+  repeated Filesystem filesystems = 16;
+  optional bool cpu_complete = 17;
+  optional bool network_complete = 18;
+  optional bool processes_complete = 19;
+  optional bool filesystems_complete = 20;
+  optional uint64 skipped_processes = 21;
+  optional uint64 process_count = 22;
+  optional uint64 thread_count = 23;
+  optional uint64 filesystems_sample_ns = 24;
+}
+
+message Host {
+  optional string arch = 1;
+  optional string hostname = 2;
+  optional string boot_id = 3;
+  optional uint64 clock_ticks = 4;
+  optional uint64 page_size = 5;
+  optional string kernel = 6;
+  optional string os = 7;
+  optional string cpu_model = 8;
+  optional string board = 9;
+}
+
+message Collector {
+  optional string version = 1;
+  optional uint32 pid = 2;
+  optional uint64 rss_bytes = 3;
+  optional double cpu_pct = 4;
+  optional uint64 sample_us = 5;
+  optional uint64 skipped_intervals = 6;
+  optional uint64 dropped_snapshots = 7;
+}
+
+message Cpu {
+  optional string name = 1;
+  // user, nice, system, idle, iowait, irq, softirq, steal
+  repeated uint64 ticks = 2;
+  optional double busy_pct = 3;
+  repeated double pct = 4;
+}
+
+message Memory {
+  optional uint64 total_bytes = 1;
+  optional uint64 available_bytes = 2;
+  optional uint64 used_bytes = 3;
+  optional uint64 cached_bytes = 4;
+  optional uint64 swap_total_bytes = 5;
+  optional uint64 swap_free_bytes = 6;
+  optional uint64 swap_used_bytes = 7;
+}
+
+message Counters {
+  optional uint64 bytes = 1;
+  optional uint64 packets = 2;
+  optional uint64 errors = 3;
+  optional uint64 dropped = 4;
+  optional double bytes_per_sec = 5;
+}
+
+message Interface {
+  optional string name = 1;
+  optional uint32 ifindex = 2;
+  optional string operstate = 3;
+  repeated string addresses = 4;
+  optional Counters rx = 5;
+  optional Counters tx = 6;
+}
+
+message Process {
+  optional uint32 pid = 1;
+  optional uint32 ppid = 2;
+  optional string name = 3;
+  optional string state = 4;
+  optional uint64 start_ticks = 5;
+  optional uint64 cpu_ticks = 6;
+  optional uint64 threads = 7;
+  optional uint64 rss_bytes = 8;
+  optional uint64 virt_bytes = 9;
+  optional uint32 uid = 10;
+  optional double cpu_pct = 11;
+}
+
+message Filesystem {
+  optional string mountpoint = 1;
+  optional string type = 2;
+  optional uint64 total_bytes = 3;
+  optional uint64 used_bytes = 4;
+  optional uint64 available_bytes = 5;
+  optional double used_pct = 6;
+  optional string error = 7;
+}
