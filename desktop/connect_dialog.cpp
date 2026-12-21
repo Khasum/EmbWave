@@ -90,6 +90,11 @@ std::optional<Login> askLogin(QWidget* parent, const Profile& old, bool editing)
     updateMethod();
     auto* nic = input("interfaceEdit",old.interfaceName,"自动选择，也可指定 eth0 等接口");
     form->addRow("监控网卡",nic);
+    auto* interval = new QComboBox;
+    interval->setObjectName("intervalEdit");
+    for (int ms : samplePeriods) interval->addItem(intervalText(ms), ms);
+    interval->setCurrentIndex(interval->findData(old.intervalMs));
+    form->addRow("采样周期",interval);
     auto* remote = input("remoteDirEdit",old.remoteDir,"默认 /tmp");
     form->addRow("临时目录",remote);
     auto* reconnect = new QCheckBox("网络中断后自动重连");
@@ -120,6 +125,7 @@ std::optional<Login> askLogin(QWidget* parent, const Profile& old, bool editing)
         p.user = user->text().trimmed();
         p.privateKey = method->currentIndex() ? key->text().trimmed() : QString();
         p.interfaceName = nic->text().trimmed();
+        p.intervalMs = interval->currentData().toInt();
         p.remoteDir = remote->text().trimmed();
         p.reconnect = reconnect->isChecked();
         const auto reject = [&](QString reason) { error->setText(reason); error->show(); };

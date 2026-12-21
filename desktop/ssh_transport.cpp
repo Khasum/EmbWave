@@ -40,7 +40,9 @@ struct SshLibrary {
 
 // Establish cleanup before uploading over SFTP. The shell owns this unique
 // directory until the foreground collector (or pre-launch timeout) exits.
-QByteArray launchCommand(const QByteArray& directory) {
+QByteArray launchCommand(const QByteArray& directory, int intervalMs) {
+    if (!validInterval(intervalMs))
+        fail(SshResult::Fatal, "采样周期须为 500 ms、1 s、2 s 或 5 s");
     auto body = QByteArrayLiteral(R"SH(
 umask 077
 export LC_ALL=C
@@ -60,8 +62,9 @@ hash=$(sha256sum < "$f") || exit 76
 set -- $hash
 [ "$start" = "START $1" ] || exit 77
 chmod 700 -- "$f" || exit 78
-"$f" --format protobuf --interval-ms 1000 --count 0 --managed
+"$f" --format protobuf --interval-ms %2 --count 0 --managed
 )SH");
+    body.replace("%2", QByteArray::number(intervalMs));
     body.replace("%1", directory);
     body.replace("'", "'\\''");
     return "sh -c '" + body + "'";
@@ -292,7 +295,7 @@ class Attempt {
     QString probe(const QByteArray& directory) {
         stage("探测设备环境", 5000);
         channel_ = request([&] { return libssh2_channel_open_session(session_); }, "无法创建 SSH 执行通道");
-        const auto command = launchCommand(directory);
+        const auto command = launchCommand(directory, config_.intervalMs);
         request([&] { return libssh2_channel_exec(channel_, command.constData()); }, "远端不允许前台执行");
         running_ = true;
         QByteArray greeting;
@@ -375,7 +378,7 @@ class Attempt {
                     fail(SshResult::Fatal, "采集快照校验失败，请检查协议版本和设备身份");
                 input.remove(0, 4 + size);
                 stage_ = "接收采集快照";
-                deadline_.setRemainingTime(6000);
+                deadline_.setRemainingTime(std::max(6000, config_.intervalMs * 2 + 1000));
             }
         }
     }

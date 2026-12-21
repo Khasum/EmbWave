@@ -1,12 +1,16 @@
 #include "window.h"
+#include "widgets.h"
 #include <QApplication>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTableView>
+#include <QTableWidget>
+#include <QTabWidget>
 #include <QTest>
 
 #define CHECK(condition) do { if (!(condition)) { qCritical() << #condition << "failed at" << __LINE__; return 1; } } while(false)
@@ -30,6 +34,41 @@ int main(int argc, char **argv)
     auto *stack=window.findChild<QStackedWidget *>("pages");
     CHECK(stack && stack->currentIndex()==0);
     CHECK(shot("overview"));
+    auto *fleet=window.findChild<QTableWidget *>("fleet");
+    auto *nic=window.findChild<QComboBox *>("interfaceSelector");
+    auto *units=window.findChild<QComboBox *>("rateUnit");
+    CHECK(fleet && fleet->rowCount()==3 && nic && units);
+    btn("pause")->click();
+    const double tx=fleet->item(0,5)->data(Qt::UserRole).toDouble();
+    CHECK(tx>300);
+    units->setCurrentIndex(1);
+    CHECK(fleet->item(0,5)->data(Qt::UserRole).toDouble()==tx*8);
+    nic->setCurrentIndex(nic->findData("lo"));
+    CHECK(nic->currentIndex()>0 && fleet->item(0,5)->data(Qt::UserRole).toDouble()<5);
+    fleet->selectRow(1);
+    CHECK(btn("device1")->isChecked() && nic->currentIndex()==0);
+    btn("device0")->click();
+    CHECK(fleet->currentRow()==0 && nic->currentData().toString()=="lo");
+    nic->setCurrentIndex(0);
+    units->setCurrentIndex(0);
+    CHECK(fleet->item(0,5)->data(Qt::UserRole).toDouble()==tx);
+    CHECK(btn("metricDetails"));
+    btn("metricDetails")->click();
+    auto *metrics=window.findChild<QDialog *>("deviceDetails");
+    auto *tabs=window.findChild<QTabWidget *>("metricTabs");
+    CHECK(metrics && metrics->isVisible() && tabs && tabs->count()==4);
+    tabs->setCurrentIndex(1);
+    auto *cores=metrics->findChild<QTableWidget *>("coreMetrics");
+    auto *trend=metrics->findChild<QWidget *>("coreTrend");
+    CHECK(cores && cores->rowCount()>=2 && trend);
+    cores->selectRow(1);
+    CHECK(trend->accessibleName().startsWith("cpu1"));
+    tabs->setCurrentIndex(2);
+    CHECK(metrics->findChild<QTableWidget *>("networkMetrics")->rowCount()==4);
+    tabs->setCurrentIndex(3);
+    CHECK(metrics->findChild<QTableWidget *>("filesystemMetrics")->rowCount()>=1);
+    metrics->close();
+    btn("pause")->click();
     CHECK(btn("nav1"));
     btn("nav1")->click();
     CHECK(stack->currentIndex()==1);
@@ -99,5 +138,36 @@ int main(int argc, char **argv)
     CHECK(shot("compact"));
     btn("workspace0")->click();
     CHECK(shot("compact-edit"));
+
+    // A third online device must not change the cadence of unrelated charts.
+    // Once an offline source has aged out, its old peak must not set the scale.
+    monitor::DashboardPage dashboard;
+    monitor::DemoSource source;
+    auto snapshot=source.snapshot();
+    for(auto &d:snapshot.devices) {
+        d.live=true;
+        d.collectorPid=d.processes.first().pid;
+    }
+    auto &a=snapshot.devices[0];
+    auto &b=snapshot.devices[1];
+    snapshot.devices[2].intervalMs=500;
+    b.rx=0.25;
+    b.rxHistory.fill(b.rx,61);
+    dashboard.refresh(snapshot,0);
+    CHECK(dashboard.cadence()=="1 s");
+    b.intervalMs=500;
+    dashboard.refresh(snapshot,0);
+    CHECK(dashboard.cadence()=="混合周期");
+    a.online=false;
+    a.displayAge=61;
+    dashboard.refresh(snapshot,0);
+    auto *network=dashboard.findChild<QWidget *>("dashboardNetwork");
+    CHECK(network && network->accessibleDescription().contains("250.0 kB/s"));
+    CHECK(dashboard.cadence()=="500 ms");
+    dashboard.forgetDevice(0,true);
+    snapshot.devices.removeFirst();
+    dashboard.refresh(snapshot,0);
+    CHECK(network->accessibleDescription().contains("待匹配"));
+    CHECK(network->accessibleDescription().contains("Orin-02"));
     return 0;
 }

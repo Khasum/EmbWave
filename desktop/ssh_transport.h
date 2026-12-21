@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sample_period.h"
 #include <QByteArray>
 #include <QString>
 #include <functional>
@@ -10,6 +11,7 @@ struct SshConfig {
     QString host, user, privateKey, fingerprint, binaryRoot, remoteDir;
     quint16 port = 22;
     QByteArray password;
+    int intervalMs = 1000;
 };
 
 struct SshCallbacks {

@@ -11,6 +11,7 @@ struct Series {
     QString label;
     QColor color;
     QVector<double> values;
+    double ageSeconds = 0; // On a shared time axis, the last point can precede "now".
 };
 
 class Trend final : public QWidget {
@@ -26,7 +27,8 @@ private:
     QString title_, reading_, unit_;
     QList<Series> lines_;
     double low_ = 0, high_ = 100;
-    int cursor_ = -1;
+    double cursor_ = -1;
+    void shareCursor(double fraction);
 };
 
 inline const QColor blue("#469eff"), violet("#b28cff"), teal("#10cbbb"), amber("#ffb54a");
@@ -47,6 +49,8 @@ public:
     explicit DashboardPage(QWidget *parent = nullptr);
     void refresh(const Snapshot &snapshot, int workspace);
     void addProcess(int device, const Process &process);
+    void forgetDevice(int index, bool removed);
+    QString cadence() const;
 private:
     struct Impl;
     Impl *ui_;
@@ -57,6 +61,7 @@ public:
     explicit OverviewPage(QWidget *parent = nullptr);
     void refresh(const Snapshot &snapshot, int currentDevice);
     std::function<void(int)> changeDevice;
+    std::function<void(int, QString)> changeInterface;
     std::function<void(int)> showProcess;
 private:
     struct Impl;

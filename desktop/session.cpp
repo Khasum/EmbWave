@@ -10,8 +10,7 @@ namespace monitor {
 
 Session::Session(Profile profile, QObject* parent)
     : QObject(parent), profile_(std::move(profile)), visible_(model_.device()) {
-    visible_.name = profile_.label();
-    visible_.ip = profile_.host;
+    project();
     config_.host = profile_.host;
     config_.user = profile_.user;
     config_.port = profile_.port;
@@ -47,6 +46,7 @@ void Session::start(QByteArray secret, QString fingerprint) {
 }
 
 void Session::stop() {
+    restarting_ = false;
     stopping_ = true;
     retry_.stop();
     if (thread_) {
@@ -59,8 +59,39 @@ void Session::stop() {
 }
 
 void Session::publish(QString state) {
+    if (state != state_) {
+        diagnostics_.prepend(QTime::currentTime().toString("HH:mm:ss  ") + state);
+        if (diagnostics_.size() > 64) diagnostics_.removeLast();
+    }
     state_ = std::move(state);
     if (changed) changed();
+}
+
+void Session::project() {
+    visible_.name = profile_.label();
+    selectInterface(visible_, profile_.interfaceName);
+    if (visible_.ip.isEmpty()) visible_.ip = profile_.host;
+}
+
+void Session::setInterface(const QString &name) {
+    profile_.interfaceName = name;
+    project();
+    if (changed) changed();
+}
+
+void Session::setInterval(int ms) {
+    if (!validInterval(ms) || ms == profile_.intervalMs) return;
+    if (!canSetInterval()) return;
+    profile_.intervalMs = ms;
+    if (!thread_) {
+        if (changed) changed();
+        return;
+    }
+    // The managed collector takes its period on startup. Keep credentials
+    // in this session and wait for STOP and cleanup before launching again.
+    restarting_ = stopping_ = true;
+    thread_->requestInterruption();
+    publish("正在切换采样周期 · " + intervalText(ms));
 }
 
 void Session::queueFrame() {
@@ -79,13 +110,13 @@ void Session::receiveFrame() {
         if (!thread_ || stopping_) return;
         visible_ = std::move(latest_);
     }
-    visible_.name = profile_.label();
-    if (visible_.ip.isEmpty()) visible_.ip = profile_.host;
+    project();
     publish(visible_.processesComplete ? "在线" : "在线 · 部分进程缺测");
 }
 
 void Session::attempt() {
     if (thread_ || stopping_) return;
+    config_.intervalMs = profile_.intervalMs;
     frames_ = 0;
     launched_ = false;
     thread_ = QThread::create([this] {
@@ -99,7 +130,7 @@ void Session::attempt() {
             }, Qt::QueuedConnection);
         };
         callbacks.frame = [this, &invalid](QByteArray payload, QString arch) {
-            if (!model_.apply(payload, arch, profile_.interfaceName, invalid)) return false;
+            if (!model_.apply(payload, arch, {}, invalid, config_.intervalMs)) return false;
             ++frames_;
             queueFrame();
             return true;
@@ -118,8 +149,14 @@ void Session::finished() {
     thread_->deleteLater();
     thread_ = nullptr;
     visible_ = model_.device();
-    visible_.name = profile_.label();
-    if (visible_.ip.isEmpty()) visible_.ip = profile_.host;
+    queued_ = false;
+    project();
+    if (restarting_) {
+        restarting_ = stopping_ = false;
+        retries_ = shortRuns_ = 0;
+        attempt();
+        return;
+    }
     if (stopping_ || result_.code == SshResult::Stopped) {
         clearSecret();
         publish(result_.message.contains("未确认") ? result_.message : QStringLiteral("已断开"));

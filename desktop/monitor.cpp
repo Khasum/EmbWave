@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace monitor {
 namespace {
@@ -69,16 +70,38 @@ double variation(qint64 now, int channel) {
            0.4 * std::sin(t * (0.93 + channel * 0.09));
 }
 
+void sampleTraffic(NetworkCounters &io, double rate, bool online) {
+    if (online) {
+        io.rate = rate;
+        const auto bytes = quint64(std::round(rate * 1e6));
+        io.bytes += bytes;
+        io.packets += (bytes + 1459) / 1460;
+    }
+    push(io.history, online ? rate : gap);
+}
+
+void countProcesses(Device &d) {
+    d.processCount = d.threadCount = 0;
+    for (const auto &p : std::as_const(d.processes)) {
+        if (p.exited) continue;
+        ++d.processCount;
+        d.threadCount += p.threads;
+    }
+}
+
 void sampleDevice(Device &d, int index, qint64 now) {
     const auto &b = boards[index];
+    const double noise = variation(now, index);
     if (d.online) {
         const qint64 uptime = b.uptime + now - start;
+        d.lastSample = QDateTime(QDate::currentDate(), QTime(14, 32, 20)).addSecs(now - start);
         d.uptime = (uptime >= 86400 ? QStringLiteral("%1d ").arg(uptime / 86400) : QString())
                  + QTime(0, 0).addSecs(int(uptime % 86400)).toString("HH:mm:ss");
         const double event = pulse(now);
-        const double noise = variation(now, index);
         d.cpu = b.cpu + 4 * noise;
         d.memoryGB = b.ram + 0.18 * std::sin((now - start) / 30.0);
+        d.availableGB = d.totalGB - d.memoryGB;
+        d.cachedGB = b.capacity * 0.12 + 0.05 * noise;
         d.rx = b.rx + noise * 0.3;
         d.tx = b.tx + noise * 0.3;
         if (index == 0) {
@@ -87,25 +110,28 @@ void sampleDevice(Device &d, int index, qint64 now) {
         } else if (index == 2) {
             d.rx += (284.3 - d.rx) * event;
         }
+        d.cpuPct = {d.cpu * .72, 0, d.cpu * .22, 99.5 - d.cpu, .5, d.cpu * .01, d.cpu * .05, 0};
+        d.load = {d.cpu * b.cores / 100., b.cpu * b.cores / 100., b.cpu * b.cores / 105.};
     }
     push(d.cpuHistory, d.online ? d.cpu : gap);
     push(d.memoryHistory, d.online ? d.memoryGB : gap);
-    push(d.rxHistory, d.online ? d.rx : gap);
-    push(d.txHistory, d.online ? d.tx : gap);
+    auto &nic = d.networks[d.autoInterface];
+    auto &loopback = d.networks["lo"];
+    sampleTraffic(nic.rx, d.rx, d.online);
+    sampleTraffic(nic.tx, d.tx, d.online);
+    sampleTraffic(loopback.rx, 0.2 + noise * 0.1, d.online);
+    sampleTraffic(loopback.tx, 0.2 + noise * 0.1, d.online);
+    selectInterface(d, {});
 
-    // Keep the core count and the rolling window consistent with the host chart.
-    if (d.online) {
-        d.corePeaks.fill(0, b.cores);
-        for (qsizetype j = 0; j < d.cpuHistory.size(); ++j) {
-            if (!std::isfinite(d.cpuHistory[j]))
-                continue;
-            const auto t = now - start - (d.cpuHistory.size() - 1 - j);
-            for (int core = 0; core < b.cores; ++core) {
-                const double phase = (core - 3) * 6.28318530718 / b.cores + 0.04 * (t + 20);
-                const double load = d.cpuHistory[j] + 15.6 * std::cos(phase);
-                d.corePeaks[core] = std::max(d.corePeaks[core], load);
-            }
+    // Generate each point once. The history and bars share the same samples.
+    for (int core = 0; core < b.cores; ++core) {
+        auto &history = d.coreHistories[d.coreNames.at(core)];
+        if (d.online) {
+            const double phase = (core - 3) * 6.28318530718 / b.cores + 0.04 * (now - start + 20);
+            d.coreCurrent[core] = d.cpu + 15.6 * std::cos(phase);
         }
+        push(history, d.online ? d.coreCurrent.at(core) : gap);
+        d.corePeaks[core] = corePeak(history);
     }
 }
 
@@ -167,7 +193,25 @@ DemoSource::DemoSource() {
         d.ip = QStringLiteral("192.168.1.%1").arg(101 + i);
         d.arch = i == 2 ? "x86_64" : "ARM64";
         d.os = i == 2 ? "Ubuntu 24.04" : "Ubuntu 22.04";
+        d.hostname = d.name.toLower();
+        d.cpuModel = i == 2 ? "AMD Ryzen 7 7700" : "ARM Cortex-A78AE";
+        d.board = i == 2 ? "Linux PC" : i == 0 ? "Jetson AGX Orin" : "Jetson Orin NX";
+        d.kernel = i == 2 ? "6.8.0-generic" : "5.15.148-tegra";
+        d.onlineCpus = boards[i].cores;
+        d.coreCurrent.resize(d.onlineCpus);
+        d.corePeaks.resize(d.onlineCpus);
+        for (int n = 0; n < d.onlineCpus; ++n) d.coreNames.append(QString("cpu%1").arg(n));
         d.totalGB = boards[i].capacity;
+        d.swapTotalGB = i == 0 ? 0 : 4;
+        d.swapUsedGB = i == 2 ? 0.1 : 0;
+        d.swapFreeGB = d.swapTotalGB - d.swapUsedGB;
+        d.autoInterface = "eth0";
+        d.interfaces = {d.autoInterface, "lo"};
+        d.networks.insert(d.autoInterface, NetworkInterface{"up", {d.ip}, 2, {}, {}});
+        d.networks.insert("lo", NetworkInterface{"unknown", {"127.0.0.1", "::1"}, 1, {}, {}});
+        const double root = 42.8 + i * 12.5, data = 186.4 + i * 12.5;
+        d.volumes = {{"/", root, 128, 126 - root, root * 100 / 128, "ext4", {}},
+                     {"/data", data, 512, 510 - data, data * 100 / 512, "ext4", {}}};
         for (int ago = samples - 1; ago >= 0; --ago)
             sampleDevice(d, i, start - ago);
         for (const auto &task : tasks)
@@ -182,6 +226,7 @@ DemoSource::DemoSource() {
             d.events.append(logEvent(start - 15, p));
             d.processes.append(p);
         }
+        countProcesses(d);
         data_.devices.append(std::move(d));
     }
 }
@@ -218,6 +263,7 @@ void DemoSource::advance() {
         taskCountdown_ = 12;
     }
     d.events.prepend(logEvent(now, d.processes.last()));
+    countProcesses(d);
     if (d.events.size() > 32)
         d.events.removeLast();
 }

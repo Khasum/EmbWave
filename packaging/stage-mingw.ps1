@@ -2,7 +2,7 @@
 # Run after a Release build. Keep the generated dist directory out of Git.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$dest = Join-Path $root 'dist\EmbWave-M3'
+$dest = Join-Path $root 'dist\EmbWave-M4'
 $qtpaths = (Get-Command qtpaths.exe -CommandType Application).Source
 $bin = & $qtpaths --binaries-dir
 $plugins = & $qtpaths --plugin-dir
@@ -22,7 +22,7 @@ function Copy-EmbWaveBinary([string]$source, [string]$name) {
 
 foreach ($arch in 'linux-arm64','linux-x86_64') {
     $source = Join-Path $root "build\collectors\$arch\embwave-collector"
-    if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing $source. Build the M3 collector for each architecture first." }
+    if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing $source. Build the managed collector for each architecture first." }
     $elf = [System.IO.File]::ReadAllBytes($source)
     $machine = if ($arch -eq 'linux-arm64') {183} else {62}
     if ($elf.Length -lt 64 -or [BitConverter]::ToUInt32($elf,0) -ne 0x464c457f -or

@@ -13,8 +13,13 @@ struct Profile {
     QString host, user, alias, privateKey, remoteDir, interfaceName;
     quint16 port = 22;
     bool reconnect = true;
+    int intervalMs = 1000;
     bool operator==(const Profile&) const = default;
-    QString label() const { return alias.isEmpty() ? host : alias; }
+    QString address() const {
+        if (port == 22) return host;
+        return host.contains(':') ? endpoint() : host + ":" + QString::number(port);
+    }
+    QString label() const { return alias.isEmpty() ? address() : alias; }
     QString endpoint() const { return QString("[%1]:%2").arg(host.toLower()).arg(port); }
 };
 
@@ -26,10 +31,14 @@ public:
     ~Session() override;
     void start(QByteArray secret, QString fingerprint);
     void stop();
+    void setInterface(const QString &name);
+    void setInterval(int ms);
     bool active() const { return thread_ || retry_.isActive() || verifying_; }
+    bool canSetInterval() const { return !active() || (thread_ && !stopping_ && visible_.online); }
     const Device& device() const { return visible_; }
     const Profile& profile() const { return profile_; }
     const QString& state() const { return state_; }
+    const QStringList& diagnostics() const { return diagnostics_; }
     std::function<void()> changed;
     std::function<bool(const QString&)> verify;
     std::function<SshResult(const SshConfig&,const SshCallbacks&)> transport = runSsh;
@@ -40,6 +49,7 @@ private:
     void publish(QString state);
     void queueFrame();
     void receiveFrame();
+    void project();
     void clearSecret();
     Profile profile_;
     SshConfig config_;
@@ -48,7 +58,8 @@ private:
     QThread* thread_ = nullptr;
     QTimer retry_;
     QString state_ = "未连接";
-    bool stopping_ = false, verifying_ = false;
+    bool stopping_ = false, verifying_ = false, restarting_ = false;
+    QStringList diagnostics_;
     int retries_ = 0, shortRuns_ = 0;
     QMutex mutex_;
     Device latest_;

@@ -1,5 +1,6 @@
 #include "snapshot.pb.h"
 #include "live_model.h"
+#include "sample_period.h"
 
 #include <QSet>
 #include <QTime>
@@ -14,7 +15,6 @@ namespace wire = embwave::v1;
 using Key = QPair<int, qint64>;
 constexpr double gap = std::numeric_limits<double>::quiet_NaN();
 constexpr quint64 second = 1'000'000'000;
-constexpr int points = 61;
 constexpr int maxProcesses = 32768;
 
 bool validRate(double value) { return std::isfinite(value) && value >= 0; }
@@ -57,9 +57,14 @@ bool validProcesses(const wire::Snapshot &f) {
 bool validSystem(const wire::Snapshot &f) {
     const auto &m = f.memory();
     if (!f.has_cpu_complete() || !f.has_network_complete() || !f.has_filesystems_complete() ||
-        !f.has_memory() || f.cpus_size() > 4097 || f.interfaces_size() > 4096 ||
+        !f.has_memory() || f.cpus_size() > 4097 || f.online_cpus() > 4096 || f.interfaces_size() > 4096 ||
+        (f.load_size() != 0 && f.load_size() != 3) ||
+        !std::all_of(f.load().begin(), f.load().end(), validRate) ||
         f.filesystems_size() > 4096 || f.filesystems_sample_ns() > f.monotonic_ns() ||
         (f.has_uptime_sec() && (!validRate(f.uptime_sec()) || f.uptime_sec() > 1e12)) ||
+        (m.has_swap_used_bytes() && (!m.has_swap_total_bytes() || !m.has_swap_free_bytes() ||
+            m.swap_free_bytes() > m.swap_total_bytes() ||
+            m.swap_used_bytes() != m.swap_total_bytes() - m.swap_free_bytes())) ||
         (m.has_used_bytes() && (!m.has_total_bytes() || !m.has_available_bytes() ||
             m.available_bytes() > m.total_bytes() || m.used_bytes() != m.total_bytes() - m.available_bytes())))
         return false;
@@ -79,7 +84,8 @@ bool validSystem(const wire::Snapshot &f) {
     names.clear();
     for (const auto &nic : f.interfaces()) {
         const auto name = displayText(nic.name());
-        if (name.isEmpty() || name.size() > 64 || names.contains(name)) return false;
+        if (name.isEmpty() || name.size() > 64 || names.contains(name) || nic.operstate().size() > 64)
+            return false;
         names.insert(name);
         for (const auto *io : {&nic.rx(), &nic.tx()}) {
             if (!io->has_bytes() || !io->has_packets() || !io->has_errors() || !io->has_dropped() ||
@@ -89,58 +95,95 @@ bool validSystem(const wire::Snapshot &f) {
     }
     for (const auto &fs : f.filesystems()) {
         if (fs.mountpoint().empty() || fs.mountpoint().size() > 16384 ||
+            (fs.has_used_pct() && !validPct(fs.used_pct())) ||
             (fs.error().empty() && (!fs.has_used_bytes() || !fs.has_total_bytes() ||
-                                   fs.used_bytes() > fs.total_bytes())))
+                                   fs.used_bytes() > fs.total_bytes() ||
+                                   fs.available_bytes() > fs.total_bytes())))
             return false;
     }
     return true;
 }
 
-// Histories are indexed by seconds, not by the number of frames received.
-void push(QVector<double> &history, double value, int steps = 1) {
-    if (history.isEmpty() || steps >= points) {
-        history.fill(gap, points);
-    } else {
-        std::move(history.begin() + steps, history.end(), history.begin());
-        std::fill(history.end() - steps, history.end(), gap);
+// Use elapsed target time rather than the number of received frames. Holes
+// remain visible even when the collector skipped intervals or reconnected.
+struct SampleWindow {
+    int intervalMs, steps = 1;
+    int pointCount() const { return 60'000 / intervalMs + 1; }
+
+    void push(QVector<double> &history, double value) const {
+        const int points = pointCount();
+        if (history.size() != points || steps >= points) {
+            history.fill(gap, points);
+        } else {
+            std::move(history.begin() + steps, history.end(), history.begin());
+            std::fill(history.end() - steps, history.end(), gap);
+        }
+        history.last() = value;
     }
-    history.last() = value;
+};
+
+void updateCounters(NetworkCounters &out, const wire::Counters &in, const SampleWindow &window,
+                    bool continuous) {
+    // Counters can restart separately per direction. A reset must not put
+    // even a very large but finite rate on the chart.
+    const bool valid = continuous && in.has_bytes_per_sec() && in.bytes() >= out.bytes &&
+                       in.packets() >= out.packets && in.errors() >= out.errors &&
+                       in.dropped() >= out.dropped;
+    out.rate = valid ? in.bytes_per_sec() / 1e6 : gap;
+    out.bytes = in.bytes();
+    out.packets = in.packets();
+    out.errors = in.errors();
+    out.dropped = in.dropped();
+    window.push(out.history, out.rate);
 }
 
-void updateNetwork(Device &d, const wire::Snapshot &f, const QString &preferred, int steps) {
+void updateNetwork(Device &d, const wire::Snapshot &f, const QString &preferred,
+                   const SampleWindow &window) {
+    QHash<QString, NetworkInterface> previous;
+    previous.swap(d.networks);
+    d.networks.reserve(f.interfaces_size());
+    const QSet<QString> previousNames(d.interfaces.cbegin(), d.interfaces.cend());
     d.interfaces.clear();
-    const wire::Interface *chosen = nullptr;
     int best = -1;
+    const bool autoSelect = d.autoInterface.isEmpty();
     for (const auto &nic : f.interfaces()) {
         const auto name = displayText(nic.name());
+        const auto state = displayText(nic.operstate());
         d.interfaces.append(name);
-        if (!preferred.isEmpty() && preferred != name) continue;
-        const int priority = (name != "lo" ? 8 : 0) + (nic.operstate() == "up" ? 4 : 0) +
-                             (nic.addresses_size() ? 2 : 0) + (name == d.interfaceName ? 1 : 0);
-        if (priority > best) {
-            chosen = &nic;
-            best = priority;
+        if (autoSelect) {
+            const int priority = (name != "lo" ? 8 : 0) + (state == "up" ? 4 : 0) +
+                                 (nic.addresses_size() ? 2 : 0);
+            if (priority > best) {
+                d.autoInterface = name;
+                best = priority;
+            }
         }
+        auto entry = previous.take(name);
+        if (entry.ifindex != nic.ifindex()) entry = {}; // same name, different NIC
+        const bool continuous = previousNames.contains(name) && !entry.rx.history.isEmpty() &&
+                                entry.state == state;
+        entry.ifindex = nic.ifindex();
+        entry.state = state;
+        entry.addresses.clear();
+        for (const auto &address : nic.addresses()) entry.addresses.append(displayText(address));
+        updateCounters(entry.rx, nic.rx(), window, continuous);
+        updateCounters(entry.tx, nic.tx(), window, continuous);
+        d.networks.insert(name, std::move(entry));
     }
-    const auto name = chosen ? displayText(chosen->name()) :
-                      !preferred.isEmpty() ? preferred : d.interfaceName;
-    if (d.interfaceName != name) {
-        d.interfaceName = name;
-        d.txHistory.clear();
-        d.rxHistory.clear();
+    // Keep a vanished interface's curve until the last point rolls out. Always
+    // prioritize currently reported interfaces and cap churn on virtual links.
+    for (auto it = previous.begin(); it != previous.end() && d.networks.size() < 4096; ++it) {
+        auto &entry = it.value();
+        entry.state.clear();
+        entry.addresses.clear();
+        entry.rx.rate = entry.tx.rate = gap;
+        window.push(entry.rx.history, gap);
+        window.push(entry.tx.history, gap);
+        if (std::any_of(entry.rx.history.cbegin(), entry.rx.history.cend(), validRate) ||
+            std::any_of(entry.tx.history.cbegin(), entry.tx.history.cend(), validRate))
+            d.networks.insert(it.key(), std::move(entry));
     }
-    d.ip.clear();
-    d.rx = d.tx = gap;
-    if (chosen) {
-        for (const auto &address : chosen->addresses()) {
-            d.ip = displayText(address);
-            if (!d.ip.contains(':')) break;
-        }
-        if (chosen->rx().has_bytes_per_sec()) d.rx = chosen->rx().bytes_per_sec() / 1e6;
-        if (chosen->tx().has_bytes_per_sec()) d.tx = chosen->tx().bytes_per_sec() / 1e6;
-    }
-    push(d.rxHistory, d.rx, steps);
-    push(d.txHistory, d.tx, steps);
+    selectInterface(d, preferred);
 }
 
 QString stateName(char state) {
@@ -176,22 +219,31 @@ void LiveModel::disconnected() {
     device_.online = false;
     device_.processesComplete = false;
     haveProcessBaseline_ = false;
-    device_.cpu = device_.rx = device_.tx = device_.memoryGB = gap;
-    for (auto *series : {&device_.cpuHistory, &device_.memoryHistory,
-                         &device_.rxHistory, &device_.txHistory})
-        push(*series, gap);
-    for (auto &history : coreHistories_) push(history, gap);
+    // Preserve last readings alongside their timestamp for the offline row.
+    const SampleWindow window{device_.intervalMs};
+    window.push(device_.cpuHistory, gap);
+    window.push(device_.memoryHistory, gap);
+    for (auto &nic : device_.networks) {
+        window.push(nic.rx.history, gap);
+        window.push(nic.tx.history, gap);
+    }
+    selectInterface(device_, device_.preferredInterface);
+    for (int i = 0; i < device_.coreNames.size(); ++i) {
+        auto &history = device_.coreHistories[device_.coreNames.at(i)];
+        window.push(history, gap);
+        device_.corePeaks[i] = corePeak(history);
+    }
     for (auto &p : device_.processes) {
         if (p.exited) continue;
         p.fresh = false;
         p.uncertain = true;
-        push(p.cpuHistory, gap);
-        push(p.rssHistory, gap);
+        window.push(p.cpuHistory, gap);
+        window.push(p.rssHistory, gap);
     }
 }
 
 bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
-                      const QString &preferredInterface, QString &error) {
+                      const QString &preferredInterface, QString &error, int expectedIntervalMs) {
     error.clear();
     auto fail = [&](const QString &reason) { error = reason; return false; };
     wire::Snapshot f;
@@ -200,7 +252,8 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
         return fail("快照长度或 Protobuf 格式无效");
     const auto &host = f.host();
     const auto &self = f.collector();
-    if (f.schema_version() != 1 || self.version() != "0.1.0" || f.interval_ms() != 1000)
+    if (f.schema_version() != 1 || self.version() != "0.1.0" ||
+        !validInterval(expectedIntervalMs) || f.interval_ms() != quint32(expectedIntervalMs))
         return fail("快照协议、采集器版本或采样周期不匹配");
     if ((expectedArch != "aarch64" && expectedArch != "x86_64") ||
         QString::fromStdString(host.arch()) != expectedArch)
@@ -221,6 +274,7 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
             return fail("新会话缺少有效的首帧");
     } else {
         if (session != d.sessionId || boot != d.bootId || hostname != d.hostname ||
+            expectedIntervalMs != d.intervalMs ||
             expectedArch != d.arch || self.pid() != quint32(d.collectorPid) ||
             clockTicks_ != host.clock_ticks() || pageSize_ != host.page_size())
             return fail("采集会话或主机身份发生变化");
@@ -232,23 +286,38 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
 
     // Unknown boot identity is meaningful only inside one session.
     if (first && (boot.isEmpty() || boot != d.bootId || f.monotonic_ns() <= sampleNs_ ||
+                  hostname != d.hostname || expectedArch != d.arch || expectedIntervalMs != d.intervalMs ||
                   host.clock_ticks() != clockTicks_ || host.page_size() != pageSize_))
         *this = LiveModel{};
-    int steps = 1;
+    SampleWindow window{expectedIntervalMs};
     if (sampleNs_) {
+        const quint64 periodNs = expectedIntervalMs * 1'000'000ULL;
         const auto delta = quint64(f.monotonic_ns()) - sampleNs_;
-        const auto rounded = delta / second + (delta % second >= second / 2);
+        const auto rounded = delta / periodNs + (delta % periodNs >= periodNs / 2);
         // disconnected() already appended one explicit gap.
-        steps = std::clamp(int(std::min<quint64>(rounded, points + 1)) - int(first), 1, points);
+        const int points = window.pointCount();
+        window.steps = std::clamp(int(std::min<quint64>(rounded, points + 1)) - int(first), 1, points);
     }
     sampleNs_ = f.monotonic_ns();
     clockTicks_ = host.clock_ticks();
     pageSize_ = host.page_size();
     d.online = true;
+    d.intervalMs = expectedIntervalMs;
+    d.lastSample = QDateTime::currentDateTime();
     d.arch = expectedArch;
     d.bootId = boot;
     d.hostname = d.name = hostname;
     d.os = displayText(host.has_os() ? host.os() : host.kernel());
+    d.kernel = displayText(host.kernel());
+    d.cpuModel = displayText(host.cpu_model());
+    d.board = displayText(host.board());
+    d.cpuComplete = f.cpu_complete();
+    d.networkComplete = f.network_complete();
+    d.filesystemsComplete = f.filesystems_complete();
+    d.onlineCpus = int(f.online_cpus());
+    d.processCount = f.process_count();
+    d.threadCount = f.thread_count();
+    d.load = QVector<double>(f.load().begin(), f.load().end());
     d.sessionId = session;
     d.collectorPid = int(self.pid());
     d.sequence = f.seq();
@@ -260,42 +329,54 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
                  + QTime(0, 0).addSecs(int(t % 86400)).toString("HH:mm:ss");
     }
     d.cpu = gap;
+    d.cpuPct.clear();
+    d.coreNames.clear();
+    d.coreCurrent.clear();
     d.corePeaks.clear();
     QHash<QString, QVector<double>> nextCores;
     for (const auto &cpu : f.cpus()) {
         const auto value = cpu.has_busy_pct() ? cpu.busy_pct() : gap;
         if (cpu.name() == "cpu") {
             d.cpu = value;
+            d.cpuPct = QVector<double>(cpu.pct().begin(), cpu.pct().end());
             continue;
         }
         auto name = QString::fromStdString(cpu.name());
-        auto &history = nextCores[name] = coreHistories_.take(name);
-        push(history, value, steps);
-        double peak = gap;
-        for (double v : std::as_const(history))
-            if (std::isfinite(v) && (!std::isfinite(peak) || v > peak)) peak = v;
-        d.corePeaks.append(peak);
+        d.coreNames.append(name);
+        d.coreCurrent.append(value);
+        auto &history = nextCores[name] = d.coreHistories.take(name);
+        window.push(history, value);
+        d.corePeaks.append(corePeak(history));
     }
-    coreHistories_ = std::move(nextCores);
+    d.coreHistories = std::move(nextCores);
     const auto &m = f.memory();
     d.totalGB = m.has_total_bytes() ? m.total_bytes() / 1e9 : gap;
     d.memoryGB = m.has_used_bytes() ? m.used_bytes() / 1e9 : gap;
-    push(d.cpuHistory, d.cpu, steps);
-    push(d.memoryHistory, d.memoryGB, steps);
-    updateNetwork(d, f, preferredInterface, steps);
+    d.availableGB = m.has_available_bytes() ? m.available_bytes() / 1e9 : gap;
+    d.cachedGB = m.has_cached_bytes() ? m.cached_bytes() / 1e9 : gap;
+    d.swapTotalGB = m.has_swap_total_bytes() ? m.swap_total_bytes() / 1e9 : gap;
+    d.swapUsedGB = m.has_swap_used_bytes() ? m.swap_used_bytes() / 1e9 : gap;
+    d.swapFreeGB = m.has_swap_free_bytes() ? m.swap_free_bytes() / 1e9 : gap;
+    window.push(d.cpuHistory, d.cpu);
+    window.push(d.memoryHistory, d.memoryGB);
+    updateNetwork(d, f, preferredInterface, window);
     d.volumes.clear();
     for (const auto &fs : f.filesystems()) {
         const bool valid = fs.error().empty();
         d.volumes.append(Volume{displayText(fs.mountpoint()),
                                 valid ? fs.used_bytes() / 1e9 : gap,
-                                valid ? fs.total_bytes() / 1e9 : gap});
+                                valid ? fs.total_bytes() / 1e9 : gap,
+                                valid && fs.has_available_bytes() ? fs.available_bytes() / 1e9 : gap,
+                                valid && fs.has_used_pct() ? fs.used_pct() : gap,
+                                displayText(fs.type()), displayText(fs.error())});
     }
-    updateProcesses(f, steps);
+    updateProcesses(f, window.steps);
     return true;
 }
 
 void LiveModel::updateProcesses(const wire::Snapshot &f, int steps) {
     auto &d = device_;
+    const SampleWindow window{d.intervalMs, steps};
     d.processesComplete = f.processes_complete();
     QList<Process> previous;
     previous.swap(d.processes);
@@ -325,8 +406,8 @@ void LiveModel::updateProcesses(const wire::Snapshot &f, int steps) {
         p.uncertain = false;
         p.cpu = row.has_cpu_pct() ? row.cpu_pct() : gap;
         p.rssMiB = row.rss_bytes() / 1048576.;
-        push(p.cpuHistory, p.cpu, steps);
-        push(p.rssHistory, p.rssMiB, steps);
+        window.push(p.cpuHistory, p.cpu);
+        window.push(p.rssHistory, p.rssMiB);
         if (!seen && haveProcessBaseline_) event(d, p);
         p.fresh = seen ? p.fresh && p.runtimeSeconds >= 0 && p.runtimeSeconds < 10
                        : haveProcessBaseline_;
@@ -355,8 +436,8 @@ void LiveModel::updateProcesses(const wire::Snapshot &f, int steps) {
             p.fresh = false;
             p.state = "未知";
             p.cpu = p.rssMiB = gap;
-            push(p.cpuHistory, gap, steps);
-            push(p.rssHistory, gap, steps);
+            window.push(p.cpuHistory, gap);
+            window.push(p.rssHistory, gap);
         }
         if (sampleNs_ - absentSince_.value(id) >= 60 * second || retained >= 4096) {
             absentSince_.remove(id);

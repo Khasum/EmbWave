@@ -3,15 +3,19 @@
 #include "widgets.h"
 #include <QApplication>
 #include <QButtonGroup>
+#include <QComboBox>
+#include <QDialog>
 #include <QFrame>
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QStyle>
+#include <QTextDocument>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QTimer>
@@ -134,9 +138,10 @@ struct Window::Impl : QObject {
     DemoSource source;
     Snapshot displayed;
     QList<Session*> sessions;
+    QHash<int, QString> demoInterfaces;
     bool live=false;
     const bool testing=qApp->property("testMode").toBool();
-    QTimer timer;
+    QTimer timer, repaintTimer;
     int current=0, workspace=0;
     bool dark=true;
     QSettings settings{QSettings::IniFormat,QSettings::UserScope,"EmbWave","desktop"};
@@ -146,6 +151,7 @@ struct Window::Impl : QObject {
     QStackedWidget *pages=new QStackedWidget;
     QButtonGroup *tabs=new QButtonGroup(this);
     QList<QPushButton*> devices;
+    QScrollArea *listArea=new QScrollArea;
     QVBoxLayout *deviceList=new QVBoxLayout;
     std::array<QPushButton*,2> workspaces{};
     QPushButton *theme=new QPushButton, *pause=new QPushButton("暂停显示"), *toggle=new QPushButton;
@@ -153,6 +159,11 @@ struct Window::Impl : QObject {
     QLabel *badge=label({},"demo"), *details=label({},"muted");
     QLabel *status=label({},"muted");
     QLabel *indicator=label({},"live");
+    QComboBox *period=new QComboBox;
+    QPushButton *logButton=new QPushButton("连接记录  ›");
+    QDialog *logDialog=nullptr;
+    QPlainTextEdit *log=nullptr;
+    QAction *disconnectAll=nullptr;
 
     explicit Impl(Window *w):QObject(w),window(w) {
         w->setWindowIcon(waveIcon());
@@ -187,9 +198,8 @@ struct Window::Impl : QObject {
         add->setToolTip("添加 Linux 设备");
         deviceHeader->addWidget(add);
         tree->addLayout(deviceHeader);
-        auto *listArea=new QScrollArea;
         listArea->setFrameShape(QFrame::NoFrame);
-        listArea->setMaximumHeight(230);
+        listArea->setMinimumHeight(114);
         listArea->setWidgetResizable(true);
         listArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         auto *listWidget=new QWidget;
@@ -207,12 +217,17 @@ struct Window::Impl : QObject {
             tree->addWidget(b);
             connect(b,&QPushButton::clicked,this,[this,i]{workspace=i; navigate(2);});
         }
-        tree->addStretch();
+        tree->addStretch(0);
         tree->addSpacing(10);
         details->setWordWrap(true);
         details->setTextFormat(Qt::PlainText);
         details->setObjectName("connectionDetails");
+        details->setMaximumHeight(82);
+        details->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         tree->addWidget(details);
+        logButton->setObjectName("connectionLog");
+        tree->addWidget(logButton);
+        connect(logButton,&QPushButton::clicked,this,[this]{showLog();});
         auto *manage=new QHBoxLayout;
         manage->addWidget(edit,1);
         manage->addWidget(remove);
@@ -246,6 +261,16 @@ struct Window::Impl : QObject {
         bar->addWidget(badge);
         bar->addSpacing(6);
         bar->addWidget(indicator);
+        period->setObjectName("samplePeriod");
+        for (int ms : samplePeriods) period->addItem(intervalText(ms),ms);
+        period->setMinimumWidth(92);
+        connect(period,&QComboBox::activated,this,[this](int row) {
+            if (!live || row<0) return;
+            sessions[current]->setInterval(period->itemData(row).toInt());
+            saveProfiles();
+            render();
+        });
+        bar->addWidget(period);
         bar->addSpacing(4);
         pause->setObjectName("pause");
         pause->setCheckable(true);
@@ -264,12 +289,20 @@ struct Window::Impl : QObject {
         status->setTextFormat(Qt::PlainText);
         status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bottom->addWidget(status,1);
-        bottom->addWidget(label("EmbWave   v0.1  ·  M3","muted"));
+        bottom->addWidget(label("EmbWave   v0.1  ·  M4","muted"));
         outer->addWidget(foot);
 
         auto *file=w->menuBar()->addMenu("文件");
         file->addAction("添加 SSH 设备",add,&QPushButton::click)->setShortcut(QKeySequence("Ctrl+N"));
         file->addAction("退出",w,&QWidget::close);
+        auto *deviceMenu=w->menuBar()->addMenu("设备");
+        deviceMenu->addAction("上一台设备",this,[this]{cycleDevice(-1);})->setShortcut(QKeySequence("Ctrl+PgUp"));
+        deviceMenu->addAction("下一台设备",this,[this]{cycleDevice(1);})->setShortcut(QKeySequence("Ctrl+PgDown"));
+        deviceMenu->addSeparator();
+        deviceMenu->addAction("连接 / 断开当前设备",toggle,&QPushButton::click);
+        disconnectAll=deviceMenu->addAction("断开全部 SSH 连接",this,[this]{
+            for(auto *s:sessions) if(s->active()) s->stop();
+        });
         auto *view=w->menuBar()->addMenu("视图");
         for(int i=0;i<3;++i) {
             auto *a=view->addAction(names[i],this,[this,i]{navigate(i);});
@@ -280,7 +313,7 @@ struct Window::Impl : QObject {
         view->addAction("暂停 / 继续显示",pause,&QPushButton::click);
         auto *help=w->menuBar()->addMenu("帮助");
         help->addAction("关于 EmbWave",w,[w]{
-            QMessageBox::information(w,"EmbWave","V0.1 · M3    Linux 实时监控\n\n通过 SSH / SFTP 临时部署采集器，每秒接收一次快照。"
+            QMessageBox::information(w,"EmbWave","V0.1 · M4    多设备实时监控\n\n通过 SSH / SFTP 临时部署采集器，各设备可独立选择网卡和采样周期。"
                 "\n离线演示使用独立的模拟数据。暂停仅冻结显示。\n凭据只在会话中使用，仪表盘布局在本次会话内有效。");
         });
         connect(theme,&QPushButton::clicked,this,[this]{applyTheme(!dark);});
@@ -296,8 +329,13 @@ struct Window::Impl : QObject {
                 return;
             }
             source.setOnline(current,!source.snapshot().devices.at(current).online);
-            displayed=source.snapshot();
+            sync();
             render();
+        });
+        repaintTimer.setSingleShot(true);
+        repaintTimer.setInterval(33);
+        connect(&repaintTimer,&QTimer::timeout,this,[this]{
+            if (live && !pause->isChecked()) { sync(); render(); }
         });
         applyTheme(testing || settings.value("dark",true).toBool());
         if(!testing) loadProfiles();
@@ -310,12 +348,35 @@ struct Window::Impl : QObject {
         timer.start(1000);
     }
 
-    void resetPages() {
+    ~Impl() override {
+        // Let managed collectors shut down concurrently before QObject destroys
+        // each session and joins its worker.
+        for (auto *session:sessions) {
+            session->changed={};
+            if (session->active()) session->stop();
+        }
+    }
+
+    void resetPages(bool keepDashboard) {
+        if (keepDashboard) pages->removeWidget(dashboard);
         while(pages->count()) delete pages->widget(0);
         pages->addWidget(overview=new OverviewPage);
         pages->addWidget(process=new ProcessPage);
-        pages->addWidget(dashboard=new DashboardPage);
+        if (!keepDashboard) dashboard=new DashboardPage;
+        pages->addWidget(dashboard);
         overview->changeDevice=[this](int i){chooseDevice(i);};
+        overview->changeInterface=[this](int i,const QString &name){
+            if(live) {
+                sessions.at(i)->setInterface(name);
+                saveProfiles();
+            } else {
+                demoInterfaces[i]=name;
+            }
+            // When paused, selecting a NIC must project the frozen frame.
+            selectInterface(displayed.devices[i],name);
+            if (live && displayed.devices.at(i).ip.isEmpty()) displayed.devices[i].ip=sessions.at(i)->profile().host;
+            render();
+        };
         overview->showProcess=[this](int pid){navigate(1); if(pid) process->selectProcess(pid);};
         process->addToDashboard=[this](int i,const Process &p){
             navigate(2);
@@ -324,16 +385,33 @@ struct Window::Impl : QObject {
     }
 
     void sync() {
-        if(!live) { displayed=source.snapshot(); return; }
+        if(!live) {
+            displayed=source.snapshot();
+            for(auto it=demoInterfaces.cbegin();it!=demoInterfaces.cend();++it)
+                selectInterface(displayed.devices[it.key()],it.value());
+            return;
+        }
         displayed.devices.clear();
         displayed.seconds=0;
-        for(auto *s:sessions) displayed.devices.append(s->device());
+        const auto now=QDateTime::currentDateTime();
+        QHash<QString,int> labels;
+        for(auto *s:sessions) ++labels[s->device().name];
+        for(auto *s:sessions) {
+            auto &d=displayed.devices.emplaceBack(s->device());
+            if(labels.value(d.name)>1) d.name+=" · "+s->profile().address();
+            // A disconnection appends one empty slot after the last reading.
+            const int gap=d.online ? 0 : d.intervalMs;
+            if (d.lastSample.isValid())
+                d.displayAge=std::clamp((d.lastSample.msecsTo(now)-gap)/1000.,0.,65.);
+        }
     }
 
     void switchMode(bool real, int index=0) {
+        const bool keepDashboard=live && real && !sessions.isEmpty();
+        if(logDialog) logDialog->hide();
         live=real && !sessions.isEmpty();
         current=live ? index : 0;
-        workspace=0;
+        if(!keepDashboard) workspace=0;
         const QSignalBlocker block(pause);
         pause->setChecked(false);
         pause->setText("暂停显示");
@@ -354,13 +432,15 @@ struct Window::Impl : QObject {
         mode->setVisible(!sessions.isEmpty());
         edit->setVisible(live);
         remove->setVisible(live);
+        logButton->setVisible(live);
         badge->setText(live?"SSH   实机":"模拟数据");
         badge->setObjectName(live?"live":"demo");
         badge->style()->unpolish(badge);
         badge->style()->polish(badge);
         window->setWindowTitle(live?"EmbWave    ·    Linux 设备监控    /    SSH":"EmbWave    ·    Linux 设备监控    /    离线演示");
-        resetPages();
+        resetPages(keepDashboard);
         navigate(0);
+        revealDevice();
     }
 
     void loadProfiles() {
@@ -375,6 +455,8 @@ struct Window::Impl : QObject {
             p.privateKey=settings.value("key").toString();
             p.remoteDir=settings.value("dir").toString();
             p.interfaceName=settings.value("interface").toString();
+            const int ms=settings.value("intervalMs",1000).toInt();
+            if (validInterval(ms)) p.intervalMs=ms;
             p.reconnect=settings.value("reconnect",true).toBool();
             if(!p.host.isEmpty() && p.port && !p.user.isEmpty()) sessions.append(makeSession(p));
         }
@@ -395,6 +477,7 @@ struct Window::Impl : QObject {
             settings.setValue("key",p.privateKey);
             settings.setValue("dir",p.remoteDir);
             settings.setValue("interface",p.interfaceName);
+            settings.setValue("intervalMs",p.intervalMs);
             settings.setValue("reconnect",p.reconnect);
         }
         settings.endArray();
@@ -407,10 +490,19 @@ struct Window::Impl : QObject {
 
     Session *makeSession(const Profile &p) {
         auto *session=new Session(p,this);
-        session->changed=[this]{
+        session->changed=[this,session]{
+            if (logDialog && logDialog->isVisible() && live && session==sessions.at(current)) updateLog();
             if (!live) {
+                updateDisconnectAction();
                 mode->setText(QString("返回实机设备 · %1 台在线").arg(std::count_if(
                     sessions.cbegin(),sessions.cend(),[](auto *entry){return entry->device().online;})));
+                return;
+            }
+            // Nearby live samples share a render pass. Connection state changes
+            // still reach the sidebar immediately, even while data is frozen.
+            if (session->device().online && session->state().startsWith("在线")
+                && devices.at(sessions.indexOf(session))->property("online").toBool()) {
+                if (!pause->isChecked() && !repaintTimer.isActive()) repaintTimer.start();
                 return;
             }
             if (!pause->isChecked()) sync();
@@ -446,6 +538,9 @@ struct Window::Impl : QObject {
             sessions[index]->start(std::move(input->secret),testing?QString():settings.value(hostKey(p)).toString());
             return;
         } else {
+            const auto &old=sessions[index]->profile();
+            if(live && (p.endpoint()!=old.endpoint() || p.user!=old.user))
+                dashboard->forgetDevice(index,false);
             delete sessions[index];
             sessions[index]=makeSession(p);
         }
@@ -457,12 +552,42 @@ struct Window::Impl : QObject {
     void removeDevice() {
         auto *s=sessions.at(current);
         if(s->active()) return;
-        if(QMessageBox::question(window,"移除设备","移除所选设备的本地配置及已记录的指纹？本次仪表盘布局将重置。",
+        if(QMessageBox::question(window,"移除设备","移除所选设备的本地配置及已记录的指纹？仪表盘中引用这台设备的数据源将变为待匹配。",
                                  QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
         if(!testing) settings.remove(hostKey(s->profile()));
+        dashboard->forgetDevice(current,true);
         delete sessions.takeAt(current);
         saveProfiles();
-        switchMode(!sessions.isEmpty());
+        switchMode(!sessions.isEmpty(),std::min(current,int(sessions.size())-1));
+    }
+
+    void updateDisconnectAction() {
+        disconnectAll->setEnabled(std::any_of(sessions.cbegin(),sessions.cend(),[](auto *s){return s->active();}));
+    }
+
+    void showLog() {
+        if(!live) return;
+        if(!logDialog) {
+            logDialog=new QDialog(window);
+            logDialog->resize(550,380);
+            auto *layout=new QVBoxLayout(logDialog);
+            log=new QPlainTextEdit;
+            log->setReadOnly(true);
+            layout->addWidget(log);
+            layout->addWidget(label("本次会话最近 64 次状态变化  ·  本机时间  ·  仅保存在内存中","muted"));
+        }
+        updateLog();
+        logDialog->show();
+        logDialog->raise();
+        logDialog->activateWindow();
+    }
+
+    void updateLog() {
+        const auto *s=sessions.at(current);
+        logDialog->setWindowTitle("连接记录 · "+s->profile().label());
+        const auto text=s->diagnostics().join('\n');
+        if(log->toPlainText()!=text) log->setPlainText(text);
+        log->setPlaceholderText("尚未连接");
     }
 
     void applyTheme(bool value) {
@@ -477,11 +602,25 @@ struct Window::Impl : QObject {
         render();
     }
     void chooseDevice(int i) {
+        if(i<0 || i>=devices.size()) return;
         current=i;
         navigate(pages->currentIndex()==2 ? 0 : pages->currentIndex());
+        if (logDialog && logDialog->isVisible()) updateLog();
+        revealDevice();
+    }
+    void cycleDevice(int delta) {
+        const int n=int(devices.size());
+        if (n>0) chooseDevice((current+delta+n)%n);
+    }
+    void revealDevice() {
+        QTimer::singleShot(0,this,[this] {
+            if(current>=0 && current<devices.size()) listArea->ensureWidgetVisible(devices.at(current),0,2);
+        });
     }
     void render() {
         const int page=pages->currentIndex();
+        updateDisconnectAction();
+        if (page==2) dashboard->refresh(displayed,workspace);
         int online=0;
         for(int i=0;i<displayed.devices.size();++i) {
             const auto &d=displayed.devices.at(i);
@@ -492,8 +631,15 @@ struct Window::Impl : QObject {
                 b->setProperty("online",connected);
             }
             auto shortText=[b](QString s){return b->fontMetrics().elidedText(s,Qt::ElideRight,134).replace("&","&&");};
-            b->setText(shortText(d.name)+"\n"+shortText(live?sessions[i]->state():(connected?d.ip:QStringLiteral("已离线"))));
-            b->setToolTip(live?sessions[i]->profile().endpoint():d.ip);
+            auto line=connected ? d.ip : QStringLiteral("已离线");
+            if (live) {
+                const auto *session=sessions.at(i);
+                const auto &p=session->profile();
+                line=connected ? "在线 · "+(p.alias.isEmpty()?intervalText(session->device().intervalMs):p.address())
+                               : session->state();
+                b->setToolTip(Qt::convertFromPlainText(p.label()+"\n"+p.address()+"  ·  "+session->state()));
+            } else b->setToolTip(d.ip);
+            b->setText(shortText(d.name)+"\n"+shortText(line));
             b->setChecked(i==current && page!=2);
             online+=int(connected);
         }
@@ -507,23 +653,37 @@ struct Window::Impl : QObject {
         toggle->setEnabled(live?state!="正在断开":!pause->isChecked());
         edit->setEnabled(!active);
         remove->setEnabled(!active);
-        details->setText(live?(s->profile().host+"\n"+state):QStringLiteral("演示控制"));
-        indicator->setText(pause->isChecked()?"已暂停":live && !online?"未连接":"●  1 s");
-        auto message=pause->isChecked()?QStringLiteral("画面暂停，后台持续采样"):QStringLiteral("采样周期 1 s");
+        details->setText(live?(s->profile().address()+"\n"+state):QStringLiteral("演示控制"));
+        details->setToolTip(Qt::convertFromPlainText(details->text()));
+        period->setVisible(live && page!=2);
+        if(live) {
+            period->setCurrentIndex(period->findData(s->profile().intervalMs));
+            period->setEnabled(s->canSetInterval() && !pause->isChecked());
+            period->setToolTip(Qt::convertFromPlainText("采样周期 · "+s->profile().label()+
+                "\n在线修改将只重启本设备的采集会话，并重建该设备的曲线。"));
+        }
+        const auto cadence=page==2 ? dashboard->cadence() : QString();
+        indicator->setText(pause->isChecked() ? "已暂停" : !live ? "●  1 s" :
+                           page==2 ? (online ? cadence : QStringLiteral("未连接")) :
+                           dev.online ? "●  采样" : "目标周期");
+        auto message=pause->isChecked()?QStringLiteral("画面暂停，后台持续采样"):
+                     live ? QStringLiteral("目标周期 ")+intervalText(s->profile().intervalMs)
+                          : QStringLiteral("采样周期 1 s");
         if(live && !pause->isChecked() && dev.online)
-            message=QString("1 s    |    采集器 PID %1    |    采样 %2 ms    |    帧 %3")
-                .arg(dev.collectorPid).arg(dev.sampleMs,0,'f',1).arg(dev.sequence);
-        status->setText(QString("%1    |    %2 / %3 台在线    |    %4").arg(state).arg(online)
+            message=QString("实际周期 %1    |    采集器 PID %2    |    采样耗时 %3 ms    |    帧 %4")
+                .arg(intervalText(dev.intervalMs)).arg(dev.collectorPid).arg(dev.sampleMs,0,'f',1).arg(dev.sequence);
+        if(live && page==2 && !pause->isChecked()) message=online ? cadence+"    |    接收时间近似对齐" : "暂无实时数据";
+        status->setText(QString("%1    |    %2 / %3 台在线    |    %4").arg(live && page==2?"仪表盘":state).arg(online)
                         .arg(displayed.devices.size()).arg(message));
         status->setToolTip(status->text());
         window->setProperty("liveOnline",live && s->device().online);
         window->setProperty("collectorPid",dev.collectorPid);
         window->setProperty("liveSession",dev.sessionId);
         window->setProperty("liveSeq",qulonglong(dev.sequence));
+        window->setProperty("intervalMs",dev.intervalMs);
         window->setProperty("connectionState",state);
         if(page==0) overview->refresh(displayed,current);
         else if(page==1) process->refresh(displayed,current);
-        else dashboard->refresh(displayed,workspace);
     }
 };
 

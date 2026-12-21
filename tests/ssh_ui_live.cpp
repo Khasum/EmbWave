@@ -1,4 +1,5 @@
 #include "window.h"
+#include "ssh_ui_helpers.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -10,83 +11,17 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
-#include <QNetworkProxy>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTableView>
 #include <QTableWidget>
-#include <QTcpServer>
-#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <cstdio>
-#include <utility>
 
-namespace {
-
-// A loopback-only relay keeps the fault injection local to this particular
-// SSH client. No host routes, adapters or remote processes are manipulated.
-class Relay final : public QTcpServer {
-    QList<QTcpSocket *> sockets_;
-    static void pump(QTcpSocket *from, QTcpSocket *to) {
-        if (to->state() == QAbstractSocket::ConnectedState && from->bytesAvailable())
-            to->write(from->readAll());
-    }
-    void forward(QTcpSocket *from, QTcpSocket *to) {
-        connect(from, &QTcpSocket::readyRead, this, [=] { pump(from, to); });
-        connect(from, &QTcpSocket::disconnected, this, [=] {
-            pump(from, to);
-            to->disconnectFromHost();
-        });
-        connect(from, &QTcpSocket::errorOccurred, this, [=](QAbstractSocket::SocketError) {
-            if (from->state() == QAbstractSocket::UnconnectedState) to->disconnectFromHost();
-        });
-    }
-public:
-    int accepted = 0;
-    explicit Relay(const QString &host) {
-        connect(this, &QTcpServer::newConnection, this, [this, host] {
-            while (auto *client = nextPendingConnection()) {
-                auto *remote = new QTcpSocket(this);
-                remote->setProxy(QNetworkProxy::NoProxy);
-                sockets_ << client << remote;
-                ++accepted;
-                forward(client, remote);
-                forward(remote, client);
-                // SSH may write its banner before the upstream connection completes.
-                connect(remote, &QTcpSocket::connected, this, [=] { pump(client, remote); });
-                remote->connectToHost(host, 22);
-            }
-        });
-    }
-    void cut() {
-        for (auto *socket : std::as_const(sockets_)) socket->abort();
-    }
-    bool idle() const {
-        for (auto *socket : sockets_)
-            if (socket->state() != QAbstractSocket::UnconnectedState) return false;
-        return true;
-    }
-};
-
-template<class Widget>
-Widget *visible(QWidget &parent, const char *name) {
-    for (auto *w : parent.findChildren<Widget *>(QString::fromLatin1(name)))
-        if (w->isVisible()) return w;
-    return nullptr;
-}
-
-bool click(QWidget &parent, const char *name) {
-    auto *button = visible<QPushButton>(parent, name);
-    if (!button || !button->isEnabled()) return false;
-    // A click may run a modal event loop. Keep the timeout timer independent.
-    QTimer::singleShot(0, button, &QPushButton::click);
-    return true;
-}
-
-} // namespace
+using namespace live_test;
 
 // Deliberately report only fixed stage names and line numbers. SSH failures,
 // host details, fingerprints, process names and input values stay out of logs.
@@ -295,7 +230,8 @@ int main(int argc, char **argv) {
     CHECK(saved.value("devices/1/user").toString()==user);
     const QStringList allowed{"dark","devices/size","devices/1/host","devices/1/port",
                               "devices/1/alias","devices/1/dir","devices/1/user",
-                              "devices/1/interface","devices/1/reconnect","devices/1/key"};
+                              "devices/1/interface","devices/1/reconnect","devices/1/key",
+                              "devices/1/intervalMs"};
     int pins = 0;
     for (const auto &key : saved.allKeys()) {
         if (key.startsWith("trustedHosts/")) {

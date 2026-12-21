@@ -29,7 +29,7 @@ void Trend::setData(QString title, QString reading, QList<Series> lines,
     lines_ = std::move(lines);
     unit_ = std::move(unit);
     low_ = low;
-    high_ = std::max(high, low + 0.001);
+    high_ = std::max(high, low + 1e-7);
     update();
 }
 
@@ -100,10 +100,9 @@ void Trend::paintEvent(QPaintEvent *)
         p.drawText(QRectF(1,y-9,area.left()-8,18),Qt::AlignRight|Qt::AlignVCenter,label);
     }
 
-    const double fraction = std::clamp((cursor_-area.left()) / area.width(),0.,1.);
-    const int index = qRound(fraction*60);
-    const bool hover = cursor_ >= area.left() && cursor_ <= area.right();
-    const auto xAt = [&](int i){return area.left()+area.width()*i/60.;};
+    const bool hover = cursor_ >= 0;
+    const double secondsAgo = (1. - cursor_) * 60.;
+    const auto xAt = [&](double age){return area.right()-area.width()*age/60.;};
     const auto yAt = [&](double v){return area.bottom()-area.height()*(v-low_)/(high_-low_);};
     QStringList readings;
     p.save();
@@ -111,20 +110,22 @@ void Trend::paintEvent(QPaintEvent *)
     for (int j=0; j<lines_.size(); ++j) {
         const auto &s = lines_[j];
         const auto c = ink(s.color,light);
-        const int first = 61-int(s.values.size());
+        const int count = int(s.values.size());
+        const double period = 60. / std::max(1,count-1);
+        const auto age = [&](int i){return s.ageSeconds + (count - 1 - i) * period;};
         QPainterPath path;
         const QPen stroke(c,1.8,j?Qt::DashLine:Qt::SolidLine);
         int begin=-1;
-        for (int i=std::max(first,0); i<=61; ++i) {
-            if (i<61 && std::isfinite(s.values[i-first])) {
-                const QPointF pt(xAt(i), yAt(s.values[i-first]));
+        for (int i=0; i<=count; ++i) {
+            if (i<count && std::isfinite(s.values[i])) {
+                const QPointF pt(xAt(age(i)), yAt(s.values[i]));
                 if (begin<0) { path.moveTo(pt); begin=i; }
                 else path.lineTo(pt);
             } else if (begin>=0) {
                 if (!multi) {
                     auto fill=path;
-                    fill.lineTo(xAt(i-1),area.bottom());
-                    fill.lineTo(xAt(begin),area.bottom());
+                    fill.lineTo(xAt(age(i-1)),area.bottom());
+                    fill.lineTo(xAt(age(begin)),area.bottom());
                     QColor shade=c;
                     shade.setAlpha(38);
                     p.fillPath(fill,shade);
@@ -136,29 +137,30 @@ void Trend::paintEvent(QPaintEvent *)
             }
         }
         if (hover) {
-            const bool valid=index>=first && std::isfinite(s.values[index-first]);
+            const int index = count - 1 - qRound((secondsAgo-s.ageSeconds)/period);
+            const bool valid=index>=0 && index<count && age(index)<=60. && std::isfinite(s.values[index]);
             if (valid) {
-                const double v=s.values[index-first];
+                const double v=s.values[index];
                 p.setPen(Qt::white);
                 p.setBrush(c);
-                p.drawEllipse(QPointF(xAt(index),yAt(v)),3.5,3.5);
-                readings << QString::number(v,'f',1)+" "+unit_;
+                p.drawEllipse(QPointF(xAt(age(index)),yAt(v)),3.5,3.5);
+                readings << QString::number(v,'g',4)+" "+unit_;
             } else readings << "—";
         }
     }
     p.restore();
     if (hover) {
-        const double x=xAt(index);
+        const double x=xAt(secondsAgo);
         p.setPen(QPen(secondary,1,Qt::DashLine));
         p.drawLine(QLineF(x,area.top(),x,area.bottom()));
-        const int w = 122, h = 26+19*readings.size();
-        const int left = x+w+12<area.right() ? x+9 : x-w-9;
-        const int top = area.top()+4;
+        const int w = 138, h = 26+19*readings.size();
+        const int left = std::clamp(int(x+w+12<area.right() ? x+9 : x-w-9),4,width()-w-4);
+        const int top = std::min(int(area.top()+4),height()-h-4);
         p.setBrush(palette().window());
         p.setPen(border);
         p.drawRoundedRect(left,top,w,h,4,4);
         p.setPen(palette().color(QPalette::Text));
-        p.drawText(left+11,top+17,QString::number(index-60)+" s");
+        p.drawText(left+11,top+17,QString::number(-secondsAgo,'f',1)+" s");
         for (int i=0; i<readings.size(); ++i) {
             p.setPen(ink(lines_[i].color,light));
             p.drawText(left+11,top+36+i*19,readings[i]);
@@ -166,12 +168,21 @@ void Trend::paintEvent(QPaintEvent *)
     }
 }
 
+void Trend::shareCursor(double fraction) {
+    // Each chart can have its own width and source period. Share only the time
+    // coordinate, then read the nearest real sample on each line.
+    for (auto *widget : window()->findChildren<QWidget *>()) {
+        if (auto *chart = dynamic_cast<Trend *>(widget); chart && !chart->isWindow()) {
+            chart->cursor_ = chart->isVisible() ? fraction : -1.;
+            chart->update();
+        }
+    }
+}
 void Trend::mouseMoveEvent(QMouseEvent *e) {
-    cursor_ = e->position().x();
-    update();
+    const auto area = plotRect(this,lines_.size()>1);
+    shareCursor(area.contains(e->position()) ? (e->position().x()-area.left())/area.width() : -1.);
 }
 void Trend::leaveEvent(QEvent *) {
-    cursor_ = -1;
-    update();
+    shareCursor(-1.);
 }
 } // namespace monitor
