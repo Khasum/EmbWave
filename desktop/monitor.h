@@ -3,9 +3,11 @@
 #include <QDateTime>
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -19,6 +21,25 @@ inline double corePeak(const QVector<double> &history) {
         if (std::isfinite(value) && (!std::isfinite(peak) || value > peak)) peak = value;
     return peak;
 }
+
+// Device-scoped. If Linux does not expose a boot ID, the session ID keeps
+// an instance from another connection out of the same time series.
+struct ProcessKey {
+    QString bootId;
+    int pid = 0;
+    qint64 started = 0;
+    bool operator==(const ProcessKey &) const = default;
+    friend size_t qHash(const ProcessKey &key, size_t seed = 0) noexcept {
+        return qHashMulti(seed, key.bootId, key.pid, key.started);
+    }
+};
+
+struct ProcessEvent {
+    ProcessKey key;
+    QDateTime time;
+    QString name, action;
+    bool exited = false;
+};
 
 struct Process {
     QString name;
@@ -35,7 +56,58 @@ struct Process {
     int parentPid = 0;
     bool exited = false;
     bool fresh = false;
-    QVector<double> cpuHistory, rssHistory;
+    QString bootId, exitReason;
+    QDateTime firstSeen, lastSeen, exitedAt; // PC observation times
+    quint64 firstSampleNs = 0; // device monotonic time, for the "new" indicator
+    QVector<double> cpuHistory, rssHistory, threadHistory;
+    int historySeconds = 60;
+    ProcessKey key() const { return {bootId, pid, started}; }
+
+    // Switch retention without changing the sample period. Right-align the
+    // earlier, shorter history, leaving unknown time and lost samples blank.
+    void sample(int intervalMs, int steps, bool valid, bool tracked) {
+        if (exited) return;
+        historySeconds = tracked ? 600 : 60;
+        const int points = historySeconds * 1000 / intervalMs + 1;
+        const auto push = [&](QVector<double> &history, double value) {
+            const int keep = std::min(int(history.size()), points - steps);
+            if (keep <= 0) {
+                history.fill(missingReading, points);
+            } else if (history.size() == points) {
+                std::move(history.begin() + steps, history.end(), history.begin());
+                std::fill(history.end() - steps, history.end(), missingReading);
+            } else {
+                QVector<double> resized(points, missingReading);
+                std::copy(history.cend() - keep, history.cend(), resized.end() - steps - keep);
+                history.swap(resized);
+            }
+            if (valid) history.last() = value;
+        };
+        push(cpuHistory, cpu);
+        push(rssHistory, rssMiB);
+        push(threadHistory, threads);
+    }
+
+    void finish(const QDateTime &observed, const QString &reason) {
+        // Incomplete scans and disconnects may have added empty slots since
+        // lastSeen. Anchor the immutable exit view at the last observed sample.
+        int trailing = 0;
+        for (auto it = threadHistory.crbegin(); it != threadHistory.crend() && !std::isfinite(*it); ++it)
+            ++trailing;
+        if (trailing && trailing < threadHistory.size()) {
+            for (auto *v : {&cpuHistory, &rssHistory, &threadHistory}) {
+                std::move_backward(v->begin(), v->end() - trailing, v->end());
+                std::fill_n(v->begin(), trailing, missingReading);
+            }
+            cpu = cpuHistory.last();
+            rssMiB = rssHistory.last();
+        }
+        exited = true;
+        uncertain = fresh = false;
+        state = "已退出";
+        exitedAt = observed;
+        exitReason = reason;
+    }
 };
 
 struct Volume {
@@ -60,7 +132,7 @@ struct NetworkInterface {
 
 struct Device {
     QString name, ip, arch, os;
-    bool live = false, processesComplete = true;
+    bool live = false, processesComplete = true, supportsPaths = false;
     QString bootId, sessionId, interfaceName, hostname;
     QString kernel, cpuModel, board;
     QDateTime lastSample; // PC receipt time of the last accepted frame
@@ -86,7 +158,16 @@ struct Device {
     QString uptime;
     QVector<double> cpuHistory, memoryHistory, rxHistory, txHistory, corePeaks;
     QList<Process> processes;
+    QList<ProcessEvent> processEvents; // newest first
     QStringList events;
+
+    void recordProcessEvent(const Process &p, const QDateTime &time, const QString &action) {
+        processEvents.prepend({p.key(), time, p.name, action, p.exited});
+        if (processEvents.size() > 128) processEvents.removeLast();
+        events.prepend(QString("%1   %2 %3    PID %4")
+                       .arg(time.toString("HH:mm:ss"), p.name, action, QString::number(p.pid)));
+        if (events.size() > 32) events.removeLast();
+    }
 };
 
 // Project one source onto a display snapshot without touching the worker or re-sampling.
@@ -112,7 +193,8 @@ inline void selectInterface(Device &d, const QString &preferred) {
     }
 }
 
-// Each device has 60 seconds of samples inclusive of both ends, oldest first.
+// Each history is inclusive of both ends, oldest first. Device-wide series
+// cover 60 seconds, process series use Process::historySeconds.
 // Non-finite values are missing samples, never substitute zero.
 struct Snapshot {
     qint64 seconds = 0;
@@ -124,11 +206,13 @@ public:
     DemoSource();
     void advance();
     void setOnline(int index, bool online);
+    void setTracked(int index, const QSet<ProcessKey> &keys);
     const Snapshot &snapshot() const { return data_; }
 private:
     Snapshot data_;
     int taskCountdown_ = 5;
     QHash<qint64, qint64> taskExits_;
+    QHash<int, QSet<ProcessKey>> tracked_;
 };
 
 } // namespace monitor

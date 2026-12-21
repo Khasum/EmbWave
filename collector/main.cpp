@@ -37,6 +37,7 @@ constexpr char help[] =
     "  Default: one JSON line. --count 0 runs until stopped or output closes.\n"
     "  Interval: 500..5000 ms (default 1000). The first sample establishes baselines.\n"
     "  --managed: exit on stdin EOF, STOP, or 15 s without a PING line.\n"
+    "  PATHS [PID:START_TICKS ...] replaces the managed path list (up to 16 entries).\n"
     "  Protobuf: uint32 big-endian length + embwave.v1.Snapshot, max 16 MiB.\n";
 
 uint32_t number(std::string_view arg) {
@@ -48,12 +49,36 @@ uint32_t number(std::string_view arg) {
     return value;
 }
 
+// An entire PATHS line replaces the subscription atomically. Only numeric
+// process identity pairs are accepted; clients cannot specify file names.
+constexpr size_t maxTargets = 16;
+constexpr size_t maxCommand = 5 + maxTargets * (1 + 10 + 1 + 20); // PATHS + 16 pairs
+PathTargets parsePaths(std::string_view args) {
+    PathTargets paths;
+    const auto end = args.data() + args.size();
+    auto pos = args.data();
+    for (size_t count = 0; pos < end; ++count) {
+        if (count >= maxTargets || *pos != ' ') throw std::runtime_error("invalid PATHS list");
+        int pid = 0;
+        const auto id = std::from_chars(pos + 1, end, pid);
+        if (id.ec != std::errc{} || pid <= 0 || id.ptr == end || *id.ptr != ':')
+            throw std::runtime_error("invalid PATHS PID");
+        uint64_t ticks = 0;
+        const auto start = std::from_chars(id.ptr + 1, end, ticks);
+        if (start.ec != std::errc{}) throw std::runtime_error("invalid PATHS start ticks");
+        paths.emplace(pid, ticks);
+        pos = start.ptr;
+    }
+    return paths;
+}
+
 // Check control input while both sleeping and waiting for a blocked reader.
 // Only complete PING lines extend the lease. Unmanaged pipelines ignore stdin.
 class Control {
     static constexpr uint64_t lease = 15000000000ULL;
     uint64_t expires_ = 0;
     std::string line_;
+    PathTargets paths_;
     bool readCommands() {
         char bytes[128];
         const auto n = read(STDIN_FILENO, bytes, sizeof bytes);
@@ -61,11 +86,13 @@ class Control {
         for (ssize_t i = 0; i < n; ++i) {
             if (bytes[i] == '\n') {
                 if (line_ == "STOP") return false;
-                if (line_ != "PING") throw std::runtime_error("invalid control command");
-                expires_ = monotonicNs() + lease;
+                if (line_ == "PING") expires_ = monotonicNs() + lease;
+                else if (line_.compare(0, 5, "PATHS") == 0)
+                    paths_ = parsePaths(std::string_view(line_).substr(5));
+                else throw std::runtime_error("invalid control command");
                 line_.clear();
             } else {
-                if (line_.size() >= 4) throw std::runtime_error("invalid control command");
+                if (line_.size() >= maxCommand) throw std::runtime_error("control command too long");
                 line_ += bytes[i];
             }
         }
@@ -73,6 +100,7 @@ class Control {
     }
 public:
     explicit Control(bool managed) : expires_(managed ? monotonicNs() + lease : 0) {}
+    const PathTargets& paths() const { return paths_; }
     bool waitUntil(uint64_t deadline, bool writable = false) {
         while (!stopping) {
             const auto now = monotonicNs();
@@ -148,12 +176,12 @@ int run(int argc, char** argv) {
     handleSignals();
     Control control(managed);
     Output output;
-    Sampler sampler(interval_ms);
+    Sampler sampler(interval_ms, managed);
     const uint64_t period = interval_ms * 1000000ULL;
     uint64_t next = monotonicNs(), skipped = 0;
     for (uint64_t i = 0; !stopping && (!count || i < count); ++i) {
         if (!control.waitUntil(next)) break;
-        if (!output.send(encode(sampler.sample(skipped), format), control)) break;
+        if (!output.send(encode(sampler.sample(skipped, control.paths()), format), control)) break;
         next += period;
         const uint64_t now = monotonicNs();
         if (now > next) {

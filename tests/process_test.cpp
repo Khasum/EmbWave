@@ -25,9 +25,10 @@ struct Fixture {
         root = path;
     }
     ~Fixture() {
-        for (const char *pid : {"/7", "/42"}) {
+        for (const char *pid : {"/7", "/42", "/042"}) {
             unlink((root + pid + "/stat").c_str());
             unlink((root + pid + "/status").c_str());
+            unlink((root + pid + "/exe").c_str());
             rmdir((root + pid).c_str());
         }
         rmdir(root.c_str());
@@ -53,6 +54,10 @@ int main() {
     CHECK(mkdir((fs.root + "/42").c_str(), 0700) == 0);
     CHECK(fs.write("/42/stat", row(42, 5000000000ULL)));
     CHECK(fs.write("/42/status", "Name:\tworker\nUid:\t1001\t2002\t1001\t1001\n"));
+    // A dangling link is sufficient. The sampler must never open its target.
+    const std::string binary = "/opt/lab tools/\"probe\"\n测试 (deleted)";
+    const auto exe = fs.root + "/42/exe";
+    CHECK(symlink(binary.c_str(), exe.c_str()) == 0);
     embwave::ProcessSampler sample(250, 65536, fs.root);
     auto first = sample.sample(0);
     CHECK(first.complete && first.skipped == 0 && first.processes.size() == 1);
@@ -61,17 +66,27 @@ int main() {
     CHECK(p.uid == 2002 && p.threads == 12 && !p.cpu_pct);
     CHECK(p.rss_bytes == 655360 && p.virt_bytes == 5000000000ULL);
     CHECK(p.start_ticks == 4294967298ULL && p.cpu_ticks == 5000000010ULL);
+    CHECK(!p.exe_path);
+    const embwave::PathTargets paths{{42, p.start_ticks}};
 
     // 250 ticks over 0.5 s at 250 Hz means two busy cores.
     CHECK(fs.write("/42/stat", row(42, 5000000250ULL)));
-    auto second = sample.sample(500000000);
+    auto second = sample.sample(500000000, paths);
     CHECK(second.complete && second.processes.front().cpu_pct == 200.0);
+    CHECK(second.processes.front().exe_path == binary);
     CHECK(sample.sample(500000000).processes.at(0).cpu_pct == std::nullopt);
-    CHECK(sample.sample(1000000000).processes.at(0).cpu_pct == 0.0);
+    CHECK(unlink(exe.c_str()) == 0);
+    auto unavailable = sample.sample(1000000000, paths);
+    CHECK(unavailable.complete && !unavailable.skipped && unavailable.processes.at(0).cpu_pct == 0.0);
+    CHECK(unavailable.processes.at(0).exe_path && unavailable.processes.at(0).exe_path->empty());
+    CHECK(symlink("/bin/new-worker", exe.c_str()) == 0);
     CHECK(fs.write("/42/stat", row(42, 5000000400ULL, 4294967299ULL)));
-    CHECK(!sample.sample(1500000000).processes.at(0).cpu_pct); // Reused PID.
+    auto reused = sample.sample(1500000000, paths);
+    CHECK(reused.complete && !reused.processes.at(0).cpu_pct && !reused.processes.at(0).exe_path);
     CHECK(fs.write("/42/stat", row(42, 0, 4294967299ULL)));
-    CHECK(!sample.sample(2000000000).processes.at(0).cpu_pct); // Decreasing counter.
+    auto replacement = sample.sample(2000000000, {{42, 4294967299ULL}});
+    CHECK(!replacement.processes.at(0).cpu_pct); // Decreasing counter.
+    CHECK(replacement.processes.at(0).exe_path == "/bin/new-worker");
     CHECK(fs.write("/42/stat", row(42, 5, 4294967299ULL)));
     const auto rate = sample.sample(2600000000).processes.at(0).cpu_pct;
     CHECK(rate && std::abs(*rate - 100.0 / 30.0) < 1e-6);
@@ -91,6 +106,20 @@ int main() {
     CHECK(sample.sample(5000000000).skipped == 1);
     CHECK(fs.write("/7/stat", row(7, 20, 100, -1)));
     CHECK(sample.sample(5500000000).skipped == 1);
+    auto invalid = row(7, 20);
+    invalid.replace(invalid.find(" S 2 "), 5, " S -1 ");
+    CHECK(fs.write("/7/stat", invalid));
+    CHECK(sample.sample(6000000000).skipped == 1);
+    invalid = row(7, 20);
+    invalid.replace(invalid.find(" 12 0 "), 6, " 4294967296 0 ");
+    CHECK(fs.write("/7/stat", invalid));
+    CHECK(sample.sample(6500000000).skipped == 1);
+    CHECK(fs.write("/7/stat", row(7, 20)));
+    CHECK(mkdir((fs.root + "/042").c_str(), 0700) == 0);
+    CHECK(fs.write("/042/stat", row(42, 30)));
+    auto duplicate = sample.sample(7000000000);
+    CHECK(!duplicate.complete && duplicate.skipped == 1 && duplicate.processes.size() == 2);
+    CHECK(duplicate.processes.at(0).pid == 7 && duplicate.processes.at(1).pid == 42);
     CHECK(!embwave::ProcessSampler(100, 4096, fs.root + "/absent").sample(1).complete);
     CHECK(!embwave::ProcessSampler(0, 4096, fs.root).sample(1).complete);
     CHECK(!embwave::ProcessSampler(100, 0, fs.root).sample(1).complete);

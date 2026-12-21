@@ -289,7 +289,7 @@ struct Window::Impl : QObject {
         status->setTextFormat(Qt::PlainText);
         status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bottom->addWidget(status,1);
-        bottom->addWidget(label("EmbWave   v0.1  ·  M4","muted"));
+        bottom->addWidget(label("EmbWave   v0.1  ·  M5","muted"));
         outer->addWidget(foot);
 
         auto *file=w->menuBar()->addMenu("文件");
@@ -313,7 +313,8 @@ struct Window::Impl : QObject {
         view->addAction("暂停 / 继续显示",pause,&QPushButton::click);
         auto *help=w->menuBar()->addMenu("帮助");
         help->addAction("关于 EmbWave",w,[w]{
-            QMessageBox::information(w,"EmbWave","V0.1 · M4    多设备实时监控\n\n通过 SSH / SFTP 临时部署采集器，各设备可独立选择网卡和采样周期。"
+            QMessageBox::information(w,"EmbWave","V0.1 · M5    进程跟踪与历史回看\n\n通过 SSH / SFTP 临时部署采集器，各设备可独立选择网卡和采样周期。"
+                "\n保留最近 60 秒的进程数据。关注中的实例可积累 10 分钟历史。"
                 "\n离线演示使用独立的模拟数据。暂停仅冻结显示。\n凭据只在会话中使用，仪表盘布局在本次会话内有效。");
         });
         connect(theme,&QPushButton::clicked,this,[this]{applyTheme(!dark);});
@@ -357,11 +358,22 @@ struct Window::Impl : QObject {
         }
     }
 
-    void resetPages(bool keepDashboard) {
+    void updateTracking() {
+        for(int i=0;i<displayed.devices.size();++i) {
+            auto keys=process->tracked(i);
+            keys.unite(dashboard->tracked(i));
+            if(live) sessions.at(i)->setTracked(keys);
+            else source.setTracked(i,keys);
+        }
+    }
+
+    void resetPages(bool keepDashboard, bool keepProcess) {
         if (keepDashboard) pages->removeWidget(dashboard);
+        if (keepProcess) pages->removeWidget(process);
         while(pages->count()) delete pages->widget(0);
         pages->addWidget(overview=new OverviewPage);
-        pages->addWidget(process=new ProcessPage);
+        if (!keepProcess) process=new ProcessPage;
+        pages->addWidget(process);
         if (!keepDashboard) dashboard=new DashboardPage;
         pages->addWidget(dashboard);
         overview->changeDevice=[this](int i){chooseDevice(i);};
@@ -378,10 +390,16 @@ struct Window::Impl : QObject {
             render();
         };
         overview->showProcess=[this](int pid){navigate(1); if(pid) process->selectProcess(pid);};
+        process->trackingChanged=dashboard->trackingChanged=[this]{updateTracking();};
         process->addToDashboard=[this](int i,const Process &p){
-            navigate(2);
-            dashboard->addProcess(i,p);
+            process->addMetric(i,p,workspace,0);
         };
+        process->addMetric=[this](int i,const Process &p,int target,int metric){
+            workspace=target;
+            navigate(2);
+            dashboard->addProcess(i,p,metric);
+        };
+        updateTracking();
     }
 
     void sync() {
@@ -408,6 +426,8 @@ struct Window::Impl : QObject {
 
     void switchMode(bool real, int index=0) {
         const bool keepDashboard=live && real && !sessions.isEmpty();
+        const bool appended=keepDashboard && sessions.size()>displayed.devices.size();
+        if (live && !real) for (auto *session:sessions) session->setTracked({});
         if(logDialog) logDialog->hide();
         live=real && !sessions.isEmpty();
         current=live ? index : 0;
@@ -438,7 +458,7 @@ struct Window::Impl : QObject {
         badge->style()->unpolish(badge);
         badge->style()->polish(badge);
         window->setWindowTitle(live?"EmbWave    ·    Linux 设备监控    /    SSH":"EmbWave    ·    Linux 设备监控    /    离线演示");
-        resetPages(keepDashboard);
+        resetPages(keepDashboard,appended);
         navigate(0);
         revealDevice();
     }

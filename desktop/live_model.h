@@ -15,14 +15,17 @@ public:
     bool apply(const QByteArray &payload, const QString &expectedArch,
                const QString &preferredInterface, QString &error, int expectedIntervalMs = 1000);
     const Device &device() const { return device_; }
+    void setTracked(const QSet<ProcessKey> &keys) { tracked_ = keys; }
     void disconnected();
 
 private:
     void updateProcesses(const embwave::v1::Snapshot &frame, int steps);
     Device device_;
     quint64 sampleNs_ = 0, clockTicks_ = 0, pageSize_ = 0;
+    quint64 retentionNs_ = 0; // monotonic elapsed time, independent of a boot's time origin
     bool haveProcessBaseline_ = false;
-    QHash<QPair<int, qint64>, quint64> absentSince_;
+    QSet<ProcessKey> tracked_;
+    QHash<ProcessKey, quint64> absentSince_;
 };
 
 } // namespace monitor

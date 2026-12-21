@@ -2,11 +2,17 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace embwave {
+
+// One collector only sees one boot. A recycled PID must not inherit the
+// previous instance's executable path request.
+using PathTargets = std::set<std::pair<int, uint64_t>>; // (pid, start_ticks)
 
 struct Process {
     int pid = 0, ppid = 0;
@@ -15,6 +21,7 @@ struct Process {
     uint64_t rss_bytes = 0, virt_bytes = 0;
     std::optional<uint32_t> uid; // Effective UID, absent when status is unreadable.
     std::optional<double> cpu_pct; // One fully busy logical CPU is 100%.
+    std::optional<std::string> exe_path; // Absent if not requested, empty on read failure.
 };
 
 struct ProcessScan {
@@ -30,7 +37,7 @@ struct ProcessScan {
 class ProcessSampler {
 public:
     ProcessSampler(long hz, long page_size, std::string proc_root = "/proc");
-    ProcessScan sample(uint64_t monotonic_ns);
+    ProcessScan sample(uint64_t monotonic_ns, const PathTargets &paths = {});
 
 private:
     struct Counters {

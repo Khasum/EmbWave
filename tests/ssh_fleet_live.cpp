@@ -1,5 +1,6 @@
 #include "window.h"
 #include "ssh_ui_helpers.h"
+#include "process_live.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -187,6 +188,11 @@ int main(int argc, char **argv) {
 
     stage = "private key login A";
     CHECK(add(a));
+    const auto distro=qEnvironmentVariable("EMBWAVE_PROCESS_WSL");
+    if (!distro.isEmpty()) {
+        stage = "WSL process lifecycle";
+        CHECK(processLifecycle(window,distro));
+    }
     const auto sa = session();
     const auto first = sequence();
     const int initial = relay.accepted;

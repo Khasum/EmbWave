@@ -189,5 +189,42 @@ int main(int argc, char **argv) {
     CHECK(shortRuns == 3 && unstable.state().contains("反复退出"));
     CHECK(connects == 3 && blockedCalls == 1 && cancellations == 1 && noRetries == 1);
     CHECK(changes == 1 && badPasswords == 1 && rejections == 1 && unexpectedPrompts == 0);
+
+    // Path requests are sent only after a capability advertisement, and
+    // stale boot IDs and recycled PIDs never pass through the subscription.
+    std::atomic<int> verified{0};
+    Session paths(profile("paths", false));
+    paths.setTracked({{"same-boot",101,100},{"same-boot",101,99},{"other-boot",101,100}});
+    paths.transport = [&](const SshConfig &, const SshCallbacks &cb) {
+        auto failure = SshResult{SshResult::Fatal,"failed",{}};
+        embwave::v1::Snapshot f;
+        if (!cb.pathUpdate || !cb.pathUpdate().isEmpty() ||
+            !f.ParseFromString(firstFrame(1).toStdString())) return failure;
+        f.mutable_collector()->set_supports_paths(true);
+        if (!cb.frame(QByteArray::fromStdString(f.SerializeAsString()),"aarch64") ||
+            cb.pathUpdate()!="PATHS 101:100\n" || !cb.pathUpdate().isEmpty()) return failure;
+        ++verified;
+        QDeadlineTimer deadline(2000);
+        while (!cb.cancelled() && !deadline.hasExpired()) {
+            if (cb.pathUpdate()=="PATHS\n") {
+                ++verified;
+                return SshResult{SshResult::Stopped,"",{}};
+            }
+            QThread::msleep(5);
+        }
+        return failure;
+    };
+    paths.start(secret,pin);
+    CHECK(QTest::qWaitFor([&]{return verified==1 && paths.device().online;},1500));
+    CHECK(paths.device().processes.front().historySeconds==600);
+    paths.setTracked({});
+    CHECK(QTest::qWaitFor([&]{return !paths.active() && verified==2;},1500));
+    paths.setTracked({{"same-boot",102,200}});
+    paths.transport = [&](const SshConfig &, const SshCallbacks &cb) {
+        if (cb.frame(firstFrame(2),"aarch64") && cb.pathUpdate().isEmpty()) ++verified;
+        return SshResult{SshResult::Stopped,"",{}};
+    };
+    paths.start(secret,pin);
+    CHECK(QTest::qWaitFor([&]{return !paths.active() && verified==3;},1500));
     return 0;
 }

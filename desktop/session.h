@@ -33,6 +33,7 @@ public:
     void stop();
     void setInterface(const QString &name);
     void setInterval(int ms);
+    void setTracked(const QSet<ProcessKey> &keys);
     bool active() const { return thread_ || retry_.isActive() || verifying_; }
     bool canSetInterval() const { return !active() || (thread_ && !stopping_ && visible_.online); }
     const Device& device() const { return visible_; }
@@ -62,6 +63,7 @@ private:
     QStringList diagnostics_;
     int retries_ = 0, shortRuns_ = 0;
     QMutex mutex_;
+    QSet<ProcessKey> tracked_;
     Device latest_;
     bool queued_ = false;
     SshResult result_{};

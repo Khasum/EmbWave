@@ -22,12 +22,13 @@ Trend::Trend(QWidget *parent) : QWidget(parent)
 }
 
 void Trend::setData(QString title, QString reading, QList<Series> lines,
-                    double low, double high, QString unit)
+                    double low, double high, QString unit, int windowSeconds)
 {
     title_ = std::move(title);
     reading_ = std::move(reading);
     lines_ = std::move(lines);
     unit_ = std::move(unit);
+    seconds_ = std::max(1,windowSeconds);
     low_ = low;
     high_ = std::max(high, low + 1e-7);
     update();
@@ -87,8 +88,9 @@ void Trend::paintEvent(QPaintEvent *)
         p.setPen(border);
         p.drawLine(QLineF(x,area.top(),x,area.bottom()));
         p.setPen(secondary);
-        p.drawText(QRectF(x-22,area.bottom()+4,44,19),Qt::AlignCenter,
-                   QString::number(-60+60*i/nx)+" s");
+        const int offset = -seconds_+seconds_*i/nx;
+        p.drawText(QRectF(x-25,area.bottom()+4,50,19),Qt::AlignCenter,
+                   QString::number(offset)+" s");
     }
     for (int i=0; i<=ny; ++i) {
         const double y=area.bottom()-area.height()*i/ny;
@@ -101,8 +103,8 @@ void Trend::paintEvent(QPaintEvent *)
     }
 
     const bool hover = cursor_ >= 0;
-    const double secondsAgo = (1. - cursor_) * 60.;
-    const auto xAt = [&](double age){return area.right()-area.width()*age/60.;};
+    const double secondsAgo = (1. - cursor_) * seconds_;
+    const auto xAt = [&](double age){return area.right()-area.width()*age/seconds_;};
     const auto yAt = [&](double v){return area.bottom()-area.height()*(v-low_)/(high_-low_);};
     QStringList readings;
     p.save();
@@ -111,7 +113,7 @@ void Trend::paintEvent(QPaintEvent *)
         const auto &s = lines_[j];
         const auto c = ink(s.color,light);
         const int count = int(s.values.size());
-        const double period = 60. / std::max(1,count-1);
+        const double period = double(seconds_) / std::max(1,count-1);
         const auto age = [&](int i){return s.ageSeconds + (count - 1 - i) * period;};
         QPainterPath path;
         const QPen stroke(c,1.8,j?Qt::DashLine:Qt::SolidLine);
@@ -138,7 +140,7 @@ void Trend::paintEvent(QPaintEvent *)
         }
         if (hover) {
             const int index = count - 1 - qRound((secondsAgo-s.ageSeconds)/period);
-            const bool valid=index>=0 && index<count && age(index)<=60. && std::isfinite(s.values[index]);
+            const bool valid=index>=0 && index<count && age(index)<=seconds_ && std::isfinite(s.values[index]);
             if (valid) {
                 const double v=s.values[index];
                 p.setPen(Qt::white);
@@ -173,7 +175,8 @@ void Trend::shareCursor(double fraction) {
     // coordinate, then read the nearest real sample on each line.
     for (auto *widget : window()->findChildren<QWidget *>()) {
         if (auto *chart = dynamic_cast<Trend *>(widget); chart && !chart->isWindow()) {
-            chart->cursor_ = chart->isVisible() ? fraction : -1.;
+            const auto delta = seconds_*(1.-fraction);
+            chart->cursor_ = fraction>=0 && chart->isVisible() ? 1.-delta/chart->seconds_ : -1.;
             chart->update();
         }
     }

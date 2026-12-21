@@ -79,6 +79,11 @@ void Session::setInterface(const QString &name) {
     if (changed) changed();
 }
 
+void Session::setTracked(const QSet<ProcessKey> &keys) {
+    QMutexLocker lock(&mutex_);
+    tracked_ = keys;
+}
+
 void Session::setInterval(int ms) {
     if (!validInterval(ms) || ms == profile_.intervalMs) return;
     if (!canSetInterval()) return;
@@ -129,7 +134,41 @@ void Session::attempt() {
                 if (thread_ && !stopping_) publish(text);
             }, Qt::QueuedConnection);
         };
+        // Send only identities present in a validated snapshot of this boot.
+        // The Linux side rechecks the PID and start tick before resolving exe.
+        QSet<ProcessKey> requested;
+        quint64 checkedSeq = 0;
+        QByteArray previousPaths = "PATHS\n";
+        callbacks.pathUpdate = [&]() -> QByteArray {
+            const auto &device = model_.device();
+            if (!device.online || !device.supportsPaths) return {};
+            {
+                QMutexLocker lock(&mutex_);
+                if (checkedSeq == device.sequence && requested == tracked_) return {};
+                requested = tracked_;
+            }
+            checkedSeq = device.sequence;
+            QList<QByteArray> paths;
+            if (!requested.isEmpty()) {
+                for (const auto &p : device.processes) {
+                    if (p.uncertain || p.exited || !requested.contains(p.key())) continue;
+                    paths.append(QByteArray::number(p.pid) + ':' + QByteArray::number(p.started));
+                    if (paths.size() == 16) break;
+                }
+            }
+            std::sort(paths.begin(),paths.end());
+            QByteArray update = "PATHS";
+            for (const auto &entry : std::as_const(paths)) update += ' ' + entry;
+            update += '\n';
+            if (update == previousPaths) return {};
+            previousPaths = update;
+            return update;
+        };
         callbacks.frame = [this, &invalid](QByteArray payload, QString arch) {
+            {
+                QMutexLocker lock(&mutex_);
+                model_.setTracked(tracked_);
+            }
             if (!model_.apply(payload, arch, {}, invalid, config_.intervalMs)) return false;
             ++frames_;
             queueFrame();

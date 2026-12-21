@@ -169,5 +169,39 @@ int main(int argc, char **argv)
     dashboard.refresh(snapshot,0);
     CHECK(network->accessibleDescription().contains("待匹配"));
     CHECK(network->accessibleDescription().contains("Orin-02"));
+
+    // A manual binding must not follow an identically named process on
+    // reboot, even if PID and start ticks are both recycled.
+    monitor::DashboardPage bound;
+    auto original=source.snapshot();
+    auto &device=original.devices[0];
+    const auto old=device.processes.first().key();
+    device.live=true;
+    device.collectorPid=old.pid;
+    original.devices.removeLast();
+    original.devices.removeLast();
+    bound.refresh(original,0);
+    bound.addProcess(0,device.processes.at(2),1);
+    auto *save=bound.findChild<QPushButton *>("primary");
+    auto *chart=bound.findChild<QWidget *>("dashboardCpuRight");
+    CHECK(save && chart && chart->accessibleName().endsWith("RSS"));
+    save->click();
+    auto &task=device.processes[2];
+    const auto watched=task.key();
+    CHECK(bound.tracked(0).contains(watched));
+    task.finish(QDateTime::currentDateTime(),"设备重启");
+    auto next=task;
+    next.exited=false;
+    next.bootId="another-boot";
+    device.processes.append(next);
+    bound.refresh(original,0);
+    CHECK(chart->accessibleDescription().contains("已退出") && !bound.tracked(0).contains(next.key()));
+    device.processes.removeAt(2);
+    bound.refresh(original,0);
+    CHECK(chart->accessibleDescription().contains("待匹配"));
+    bound.addProcess(0,device.processes.last(),2);
+    CHECK(chart->accessibleName().endsWith("线程数"));
+    save->click();
+    CHECK(bound.tracked(0).contains(next.key()) && !bound.tracked(0).contains(watched));
     return 0;
 }

@@ -154,6 +154,9 @@ int main() {
     CHECK(d.coreHistories.size() == 1 && d.coreHistories.value("cpu0").size() == 61);
     CHECK(std::isnan(d.coreHistories.value("cpu0").last()));
     CHECK(std::isnan(d.processes[1].cpu) && d.processes[1].rssMiB == 4);
+    CHECK(!d.supportsPaths && d.processes[1].path.isEmpty());
+    CHECK(d.processes[1].threadHistory.size() == 61 && d.processes[1].threadHistory.last() == 2);
+    CHECK(d.processes[1].firstSeen == d.lastSample && d.processes[1].lastSeen == d.lastSample);
     auto next = frame(2, 101);
     next.mutable_memory()->set_swap_total_bytes(0);
     next.mutable_memory()->set_swap_free_bytes(0);
@@ -207,6 +210,7 @@ int main() {
     CHECK(rejected([](Frame &f) { f.mutable_filesystems(0)->set_used_pct(101); }));
     CHECK(rejected([](Frame &f) { f.mutable_interfaces(1)->mutable_tx()->set_bytes_per_sec(-1); }));
     CHECK(rejected([](Frame &f) { f.mutable_processes(1)->set_cpu_pct(std::numeric_limits<double>::infinity()); }));
+    CHECK(rejected([](Frame &f) { f.mutable_processes(1)->set_exe_path(std::string(12286, 'a')); }));
 
     auto partial = frame(3, 102);
     removeWorker(partial, false);
@@ -214,6 +218,7 @@ int main() {
     CHECK(!d.processesComplete && d.processes.size() == 2 && d.processes[1].uncertain);
     CHECK(d.processCount == 1 && d.threadCount == 2 && std::isnan(d.swapTotalGB));
     CHECK(!d.processes[1].exited && std::isnan(d.processes[1].cpuHistory.last()) && d.events.isEmpty());
+    CHECK(std::isnan(d.processes[1].threadHistory.last()) && d.processEvents.isEmpty());
     CHECK(d.interfaceName == "gone" && !d.interfaces.contains("gone") && std::isnan(d.rx));
     CHECK(apply(frame(4, 103), "eth0"));
     CHECK(!d.processes[1].uncertain && d.events.isEmpty() && d.interfaceName == "eth0");
@@ -227,6 +232,10 @@ int main() {
     CHECK(d.processes[1].started == 10400 && d.processes[2].started == 2500);
     CHECK(std::isnan(d.processes[1].rssHistory[59]) && d.processes[2].rssHistory.last() == 4);
     CHECK(d.events.size() == 2);
+    CHECK(d.processEvents.size() == 2 && d.processEvents.first().key == d.processes[2].key());
+    CHECK(d.processEvents.last().key == d.processes[1].key() && !d.processEvents.last().exited);
+    CHECK(d.processes[2].exitedAt == d.lastSample && d.processes[2].exitReason == "已退出");
+    CHECK(d.processes[1].key() != d.processes[2].key());
 
     const auto lastSample = d.lastSample;
     const auto frozen = d;
@@ -250,20 +259,31 @@ int main() {
     removeWorker(later, true);
     CHECK(apply(later));
     CHECK(d.processes.size() == 1 && std::isnan(d.memoryHistory[59]));
+    const auto collectorBeforeBoot = d.processes.first();
     model.disconnected();
     CHECK(apply(frame(1, 100, "C", "boot2")));
-    CHECK(d.bootId == "boot2" && d.events.isEmpty() && std::isnan(d.memoryHistory[59]));
+    CHECK(d.bootId == "boot2" && std::isnan(d.memoryHistory[59]));
+    // A reboot can create a different process with the same PID and start tick.
+    CHECK(d.processes.size() == 3 && d.processes.last().exited);
+    CHECK(d.processes.last().key() == collectorBeforeBoot.key() && d.processes.last().bootId == "boot1");
+    CHECK(d.processes.last().lastSeen == collectorBeforeBoot.lastSeen && d.processes.last().cpuHistory.last() == 1);
+    CHECK(d.processEvents.first().action == "设备重启" && d.processEvents.first().key == collectorBeforeBoot.key());
+    CHECK(d.processes.first().pid == collectorBeforeBoot.pid && d.processes.first().started == collectorBeforeBoot.started);
+    CHECK(d.processes.first().key() != collectorBeforeBoot.key() && !d.processes.first().fresh);
+    CHECK(std::isnan(d.processes.first().threadHistory[59]));
     CHECK(std::isnan(d.coreHistories.value("cpu0")[59]) && std::isnan(d.corePeaks.first()));
 
     monitor::LiveModel x86;
     auto pc = frame(1, 200, "X", "");
     pc.mutable_host()->set_arch("x86_64");
     CHECK(x86.apply(bytes(pc), "x86_64", {}, error));
+    const auto beforeReconnect = x86.device().processes.first().key();
     x86.disconnected();
     pc.set_session_id("Y");
     pc.set_monotonic_ns(205 * second);
     CHECK(x86.apply(bytes(pc), "x86_64", {}, error));
     CHECK(std::isnan(x86.device().memoryHistory[55]));
+    CHECK(beforeReconnect.bootId == "X" && x86.device().processes.first().key().bootId == "Y");
 
     // A reset on RX alone does not invalidate TX; names, addresses and traffic
     // ordering cannot cause a jump to another link when the selected NIC vanishes.
@@ -330,10 +350,165 @@ int main() {
         CHECK(timeline.txHistory[points - 3] == 375 && std::isnan(timeline.txHistory[points - 2]));
         CHECK(timeline.txHistory.last() == 375 && timeline.memoryHistory[points - 4] == 3.5);
         CHECK(std::isnan(timeline.processes[1].rssHistory[points - 2]));
+        CHECK(std::isnan(timeline.processes[1].threadHistory[points - 2]));
         CHECK(std::isnan(timeline.coreHistories.value("cpu0")[points - 2]));
         CHECK(timeline.coreHistories.value("cpu0")[points - 3] == 10);
+        periods.setTracked({timeline.processes[1].key()});
+        auto extended = sample(4, 4);
+        extended.set_elapsed_ns(interval * 1'000'000ULL);
+        CHECK(periods.apply(bytes(extended), "aarch64", {}, error, interval));
+        CHECK(timeline.processes[1].threadHistory.size() == 600'000 / interval + 1);
+        CHECK(timeline.processes[0].threadHistory.size() == points);
+        // Fill and roll past ten minutes at each supported cadence. Values
+        // encode the sequence so a shifted window cannot pass a size check.
+        const int retained = 600'000 / interval + 1;
+        const auto tick = [&](int seq) {
+            auto next = sample(seq, seq);
+            next.set_elapsed_ns(interval * 1'000'000ULL);
+            next.mutable_processes(1)->set_rss_bytes(quint64(seq) * 1048576);
+            return periods.apply(bytes(next), "aarch64", {}, error, interval);
+        };
+        for (int seq = 5; seq <= retained + 7; ++seq) CHECK(tick(seq));
+        const auto &full = timeline.processes[1].rssHistory;
+        CHECK(full.size() == retained && full.first() == 8 && full.last() == retained + 7);
+        periods.setTracked({});
+        CHECK(tick(retained + 8));
+        const auto &shortened = timeline.processes[1].rssHistory;
+        CHECK(shortened.size() == points && shortened.first() == retained + 9 - points);
+        CHECK(shortened.last() == retained + 8);
         periods.disconnected();
         base += 20;
     }
+
+    // AT-05/06: both workers have the same name. Selecting one after 45 s
+    // must retain its pre-selection history and leave the other at 60 s.
+    monitor::LiveModel history;
+    const auto &board = history.device();
+    const auto submit = [&](const Frame &f) { return history.apply(bytes(f), "aarch64", {}, error); };
+    auto pair = [](int seq) {
+        auto f = frame(seq, 99 + seq);
+        f.mutable_collector()->set_supports_paths(true);
+        auto twin = f.processes(1);
+        twin.set_pid(47);
+        twin.set_start_ticks(10000);
+        twin.set_state("I");
+        twin.set_threads(3);
+        if (seq == 2) twin.clear_cpu_pct();
+        *f.add_processes() = twin;
+        f.set_process_count(3);
+        f.set_thread_count(7);
+        return f;
+    };
+    CHECK(submit(frame(1, 100)));
+    CHECK(submit(pair(2)));
+    const auto key = board.processes[2].key();
+    CHECK(board.supportsPaths && board.processes[2].fresh && board.processes[2].state == "空闲");
+    CHECK(board.processes[2].name == board.processes[1].name && board.processes[1].key() != key);
+    CHECK(board.processEvents.size() == 1 && board.processEvents.first().key == key);
+    CHECK(board.processEvents.first().time == board.processes[2].firstSeen);
+    for (int seq = 3; seq <= 47; ++seq) CHECK(submit(pair(seq)));
+    const auto shortSeries = board.processes[2];
+    CHECK(!shortSeries.fresh && shortSeries.historySeconds == 60 && shortSeries.threadHistory.size() == 61);
+    CHECK(std::isnan(shortSeries.threadHistory[14]) && shortSeries.threadHistory[15] == 3);
+    CHECK(std::isnan(shortSeries.cpuHistory[15]) && shortSeries.cpuHistory[16] == 125);
+    history.setTracked({key});
+    auto subscribed = pair(48);
+    subscribed.mutable_processes(2)->set_exe_path("/opt/acquire");
+    subscribed.mutable_processes(2)->set_threads(4);
+    subscribed.set_thread_count(8);
+    CHECK(submit(subscribed));
+    const auto longSeries = board.processes[2];
+    CHECK(longSeries.path == "/opt/acquire" && longSeries.historySeconds == 600);
+    CHECK(longSeries.cpuHistory.size() == 601 && longSeries.rssHistory.size() == 601);
+    CHECK(longSeries.threadHistory.size() == 601 && longSeries.threadHistory[600] == 4);
+    CHECK(longSeries.threadHistory[599] == 3 && longSeries.threadHistory[554] == 3);
+    CHECK(std::isnan(longSeries.rssHistory[553]) && longSeries.rssHistory[554] == 4);
+    CHECK(board.processes[1].threadHistory.size() == 61 && board.processes[1].path.isEmpty());
+    CHECK(shortSeries.threadHistory.last() == 3 && shortSeries.threadHistory.size() == 61);
+
+    // A missing field leaves the cached path intact. An explicit empty field
+    // means the selected executable was not readable on this sample.
+    CHECK(submit(pair(49)) && board.processes[2].path == "/opt/acquire");
+    auto restricted = pair(50);
+    restricted.mutable_processes(2)->set_exe_path("");
+    CHECK(submit(restricted) && board.processes[2].path.isEmpty());
+    auto resumed = pair(51);
+    resumed.mutable_processes(2)->set_exe_path("/opt/acquire");
+    CHECK(submit(resumed));
+    auto exec = pair(52);
+    exec.mutable_processes(2)->set_name("new-image");
+    CHECK(submit(exec) && board.processes[2].path.isEmpty() && board.processes[2].key() == key);
+    resumed = pair(53);
+    resumed.mutable_processes(2)->set_exe_path("/opt/sensor");
+    CHECK(submit(resumed));
+    const auto lastSeen = board.processes[2].lastSeen;
+
+    // Incomplete scans are holes, not exits. The first complete absence
+    // freezes the last observed instance, including its executable path.
+    auto incomplete = frame(54, 153);
+    incomplete.set_processes_complete(false);
+    incomplete.set_skipped_processes(1);
+    CHECK(submit(incomplete) && board.processEvents.size() == 1);
+    CHECK(board.processes.last().uncertain && board.processes.last().lastSeen == lastSeen);
+    CHECK(submit(frame(55, 154)) && board.processEvents.size() == 2);
+    const auto retired = board.processes.last();
+    CHECK(retired.exited && retired.exitedAt == board.lastSample && retired.lastSeen == lastSeen);
+    CHECK(retired.path == "/opt/sensor" && retired.cpuHistory.last() == 125);
+    CHECK(retired.rssHistory.last() == 4 && retired.threadHistory.last() == 3);
+    CHECK(board.processEvents.first().exited && board.processEvents.first().key == key);
+    history.setTracked({});
+    auto restarted = pair(56);
+    restarted.mutable_processes(2)->set_start_ticks(15500);
+    restarted.mutable_processes(2)->clear_cpu_pct();
+    CHECK(submit(restarted));
+    CHECK(board.processes.size() == 4 && board.processes.last().key() == key);
+    CHECK(board.processes[2].key() != key && board.processes[2].fresh);
+    CHECK(board.processes[2].path.isEmpty() && std::isnan(board.processes[2].threadHistory[59]));
+    auto aging = frame(57, 213);
+    aging.set_elapsed_ns(58 * second);
+    CHECK(submit(aging) && board.processes.last().key() == key);
+    CHECK(board.processes.last().exitedAt == retired.exitedAt && board.processes.last().historySeconds == 600);
+    CHECK(board.processes.last().cpuHistory.last() == retired.cpuHistory.last());
+    CHECK(submit(frame(58, 214)) && board.processes.size() == 3);
+    for (const auto &p : board.processes) CHECK(p.key() != key);
+
+    // A gap larger than a minute clears short histories but still occupies
+    // its true duration on the extended history. Reconnect invalidates paths.
+    const auto watched = board.processes.first().key();
+    history.setTracked({watched});
+    auto beforeGap = frame(59, 215);
+    beforeGap.mutable_processes(0)->set_exe_path("/tmp/collector");
+    CHECK(submit(beforeGap));
+    history.disconnected();
+    CHECK(submit(frame(1, 305, "reconnected")));
+    CHECK(board.processes.first().key() == watched && board.processes.first().path.isEmpty());
+    CHECK(board.processes.first().threadHistory.size() == 601 && board.processes.first().threadHistory[510] == 2);
+    CHECK(std::isnan(board.processes.first().threadHistory[511]) && std::isnan(board.processes.first().threadHistory[599]));
+    CHECK(std::isnan(board.processes[1].threadHistory[59]));
+    history.setTracked({});
+    CHECK(submit(frame(2, 306, "reconnected")));
+    CHECK(board.processes.first().historySeconds == 60 && board.processes.first().threadHistory.size() == 61);
+    CHECK(board.processes.first().threadHistory[59] == 2 && std::isnan(board.processes.first().threadHistory[58]));
+
+    // A partial first scan cannot validate a cached path for an absent PID.
+    // Its return on a later scan should neither restore the path nor emit
+    // spurious lifecycle events. Losing boot identity then ends continuity.
+    auto cached = frame(3, 307, "reconnected");
+    cached.mutable_processes(1)->set_exe_path("/opt/old");
+    CHECK(submit(cached));
+    const auto known = board.processes[1].key();
+    const auto eventCount = board.processEvents.size();
+    history.disconnected();
+    auto limited = frame(1, 309, "retry");
+    removeWorker(limited, false);
+    CHECK(submit(limited));
+    CHECK(board.processes[1].uncertain && board.processes[1].path.isEmpty());
+    CHECK(submit(frame(2, 310, "retry")));
+    CHECK(board.processes[1].key() == known && board.processes[1].path.isEmpty());
+    CHECK(!board.processes[1].uncertain && board.processEvents.size() == eventCount);
+    history.disconnected();
+    CHECK(submit(frame(1, 315, "unknown-boot", "")));
+    CHECK(board.processes[1].key() != known && board.processes[1].bootId == "unknown-boot");
+    CHECK(std::isnan(board.processes[1].threadHistory[59]) && board.processEvents.isEmpty());
     return 0;
 }

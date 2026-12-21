@@ -20,6 +20,8 @@ struct SshCallbacks {
     std::function<void()> launching;
     // A complete, unprefixed protobuf message and canonical Linux architecture.
     std::function<bool(QByteArray, QString)> frame;
+    // Optional, capability-gated subscription update. Empty means no change.
+    std::function<QByteArray()> pathUpdate;
 };
 
 struct SshResult {

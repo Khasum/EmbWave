@@ -12,7 +12,6 @@
 namespace monitor {
 namespace {
 namespace wire = embwave::v1;
-using Key = QPair<int, qint64>;
 constexpr double gap = std::numeric_limits<double>::quiet_NaN();
 constexpr quint64 second = 1'000'000'000;
 constexpr int maxProcesses = 32768;
@@ -38,6 +37,7 @@ bool validProcesses(const wire::Snapshot &f) {
     for (const auto &p : f.processes()) {
         if (!p.pid() || p.pid() > INT_MAX || seen.contains(p.pid()) ||
             !p.has_ppid() || p.ppid() > INT_MAX || !p.has_name() || p.name().size() > 256 ||
+            p.exe_path().size() > 4095 * 3 || // maximum after replacing invalid UTF-8 bytes
             p.state().size() != 1 || !p.has_start_ticks() || p.start_ticks() > quint64(INT64_MAX) ||
             !p.has_threads() || p.threads() > INT_MAX || !p.has_cpu_ticks() ||
             !p.has_rss_bytes() || p.rss_bytes() % f.host().page_size() || !p.has_virt_bytes() ||
@@ -189,22 +189,19 @@ void updateNetwork(Device &d, const wire::Snapshot &f, const QString &preferred,
 QString stateName(char state) {
     switch (state) {
     case 'R': return "运行";
-    case 'S': case 'I': return "休眠";
+    case 'S': return "休眠";
+    case 'I': return "空闲";
     case 'D': return "不可中断";
-    case 'T': case 't': return "停止";
+    case 'T': return "停止";
+    case 't': return "跟踪停止";
+    case 'P': return "停放";
+    case 'W': return "唤醒";
     case 'Z': return "僵尸";
     case 'X': case 'x': return "终止";
     default: return "未知";
     }
 }
 
-void event(Device &d, const Process &p) {
-    // Use PC observation time. No claim about the exact kernel event time.
-    d.events.prepend(QString("%1   %2 %3    PID %4")
-                     .arg(QTime::currentTime().toString("HH:mm:ss"), p.name,
-                          p.exited ? "已退出" : "新发现", QString::number(p.pid)));
-    if (d.events.size() > 32) d.events.removeLast();
-}
 } // namespace
 
 LiveModel::LiveModel() {
@@ -237,8 +234,7 @@ void LiveModel::disconnected() {
         if (p.exited) continue;
         p.fresh = false;
         p.uncertain = true;
-        window.push(p.cpuHistory, gap);
-        window.push(p.rssHistory, gap);
+        p.sample(device_.intervalMs, 1, false, p.historySeconds > 60);
     }
 }
 
@@ -284,18 +280,47 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
     }
     if (!validProcesses(f) || !validSystem(f)) return fail("快照指标或计数不一致");
 
-    // Unknown boot identity is meaningful only inside one session.
+    const auto observed = QDateTime::currentDateTime();
+    const bool newBoot = first && !boot.isEmpty() && !d.bootId.isEmpty() && boot != d.bootId;
+    if (sampleNs_) {
+        // Device monotonic clocks cannot be compared across reboots. Charge
+        // already retired rows for the time the PC spent waiting for the board.
+        if (newBoot || f.monotonic_ns() <= sampleNs_)
+            retentionNs_ += quint64(std::max<qint64>(0, d.lastSample.msecsTo(observed))) * 1'000'000;
+        else
+            retentionNs_ += f.monotonic_ns() - sampleNs_;
+    }
     if (first && (boot.isEmpty() || boot != d.bootId || f.monotonic_ns() <= sampleNs_ ||
                   hostname != d.hostname || expectedArch != d.arch || expectedIntervalMs != d.intervalMs ||
-                  host.clock_ticks() != clockTicks_ || host.page_size() != pageSize_))
-        *this = LiveModel{};
+                  host.clock_ticks() != clockTicks_ || host.page_size() != pageSize_)) {
+        auto previous = std::move(d);
+        d = Device{};
+        d.live = true;
+        sampleNs_ = 0;
+        haveProcessBaseline_ = false;
+        if (newBoot) {
+            // Preserve an independently addressable read-only segment. A boot
+            // change is known, but the actual time of each task's exit is not.
+            d.processes = std::move(previous.processes);
+            d.processEvents = std::move(previous.processEvents);
+            d.events = std::move(previous.events);
+            for (auto &p : d.processes) {
+                if (p.exited) continue;
+                p.finish(observed, "设备重启");
+                absentSince_.insert(p.key(), retentionNs_);
+                d.recordProcessEvent(p, observed, p.exitReason);
+            }
+        } else {
+            absentSince_.clear();
+        }
+    }
     SampleWindow window{expectedIntervalMs};
     if (sampleNs_) {
         const quint64 periodNs = expectedIntervalMs * 1'000'000ULL;
         const auto delta = quint64(f.monotonic_ns()) - sampleNs_;
         const auto rounded = delta / periodNs + (delta % periodNs >= periodNs / 2);
         // disconnected() already appended one explicit gap.
-        const int points = window.pointCount();
+        const int points = 600'000 / expectedIntervalMs + 1; // also used by extended process windows
         window.steps = std::clamp(int(std::min<quint64>(rounded, points + 1)) - int(first), 1, points);
     }
     sampleNs_ = f.monotonic_ns();
@@ -303,7 +328,7 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
     pageSize_ = host.page_size();
     d.online = true;
     d.intervalMs = expectedIntervalMs;
-    d.lastSample = QDateTime::currentDateTime();
+    d.lastSample = observed;
     d.arch = expectedArch;
     d.bootId = boot;
     d.hostname = d.name = hostname;
@@ -320,6 +345,7 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
     d.load = QVector<double>(f.load().begin(), f.load().end());
     d.sessionId = session;
     d.collectorPid = int(self.pid());
+    d.supportsPaths = self.supports_paths();
     d.sequence = f.seq();
     d.sampleMs = self.sample_us() / 1000.;
     d.uptime = "—";
@@ -376,29 +402,44 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
 
 void LiveModel::updateProcesses(const wire::Snapshot &f, int steps) {
     auto &d = device_;
-    const SampleWindow window{d.intervalMs, steps};
     d.processesComplete = f.processes_complete();
+    const auto &boot = d.bootId.isEmpty() ? d.sessionId : d.bootId;
     QList<Process> previous;
     previous.swap(d.processes);
-    QHash<Key, int> old;
+    QHash<ProcessKey, int> old;
+    old.reserve(previous.size());
     for (int i = 0; i < previous.size(); ++i) {
-        const auto &p = previous.at(i);
-        old.insert({p.pid, p.started}, i);
+        // The first scan after reconnect may be incomplete. Invalidate the
+        // executable hint even for instances missing from that first scan.
+        if (f.seq() == 1 && !previous.at(i).exited) previous[i].path.clear();
+        old.insert(previous.at(i).key(), i);
     }
     d.processes.reserve(f.processes_size());
     for (const auto &row : f.processes()) {
-        const Key id{int(row.pid()), qint64(row.start_ticks())};
+        const ProcessKey id{boot, int(row.pid()), qint64(row.start_ticks())};
         Process p;
         const auto found = old.constFind(id);
         const bool seen = found != old.cend() && !previous.at(found.value()).exited;
-        if (seen) p = std::move(previous[found.value()]);
+        if (seen) {
+            p = std::move(previous[found.value()]);
+        } else {
+            p.bootId = boot;
+            p.pid = id.pid;
+            p.started = id.started;
+            p.firstSampleNs = sampleNs_;
+            p.firstSeen = d.lastSample;
+        }
         old.remove(id);
         absentSince_.remove(id);
-        p.pid = id.first;
-        p.started = id.second;
+        p.lastSeen = d.lastSample;
         p.runtimeSeconds = f.has_uptime_sec()
             ? qint64(std::max(0., f.uptime_sec() - double(p.started) / clockTicks_)) : -1;
-        p.name = displayText(row.name());
+        const auto name = displayText(row.name());
+        // Unsubscribed instances omit the field. A requested but unreadable
+        // path explicitly clears the cache, as does a rename.
+        if (p.name != name) p.path.clear();
+        if (row.has_exe_path()) p.path = displayText(row.exe_path());
+        p.name = name;
         p.user = !row.has_uid() ? QString("—") : row.uid() == 0 ? QString("root") : QString::number(row.uid());
         p.parentPid = int(row.ppid());
         p.threads = int(row.threads());
@@ -406,44 +447,49 @@ void LiveModel::updateProcesses(const wire::Snapshot &f, int steps) {
         p.uncertain = false;
         p.cpu = row.has_cpu_pct() ? row.cpu_pct() : gap;
         p.rssMiB = row.rss_bytes() / 1048576.;
-        window.push(p.cpuHistory, p.cpu);
-        window.push(p.rssHistory, p.rssMiB);
-        if (!seen && haveProcessBaseline_) event(d, p);
-        p.fresh = seen ? p.fresh && p.runtimeSeconds >= 0 && p.runtimeSeconds < 10
+        p.sample(d.intervalMs, steps, true, tracked_.contains(id));
+        if (!seen && haveProcessBaseline_) d.recordProcessEvent(p, d.lastSample, "新发现");
+        p.fresh = seen ? p.fresh && sampleNs_ - p.firstSampleNs < 10 * second
                        : haveProcessBaseline_;
         d.processes.append(std::move(p));
     }
     // Missing rows on a partial scan are unknown. A new session can resume
     // matching instances, but cannot timestamp exits that happened offline.
-    int retained = 0;
+    // Bound both row count and retained series storage during heavy churn.
+    // Reserve room for selected instances even when most rows disappear.
+    int reserved = std::min(int(tracked_.size()), 32);
+    int remainingRows = 4096 - reserved;
+    qsizetype remainingPoints = 2'000'000 - reserved * 1201; // about 46 MiB for three series
     for (auto &p : previous) {
-        const Key id{p.pid, p.started};
+        const auto id = p.key();
         if (!old.contains(id)) continue;
         if (!p.exited && d.processesComplete) {
             if (!haveProcessBaseline_) {
                 absentSince_.remove(id);
                 continue;
             }
-            p.exited = true;
-            p.uncertain = false;
-            p.fresh = false;
-            p.state = "已退出";
-            absentSince_.insert(id, sampleNs_);
-            event(d, p);
+            p.finish(d.lastSample, "已退出");
+            absentSince_.insert(id, retentionNs_);
+            d.recordProcessEvent(p, d.lastSample, p.exitReason);
         } else if (!p.exited) {
-            if (!p.uncertain || !absentSince_.contains(id)) absentSince_.insert(id, sampleNs_);
+            if (!absentSince_.contains(id)) absentSince_.insert(id, retentionNs_);
             p.uncertain = true;
             p.fresh = false;
             p.state = "未知";
             p.cpu = p.rssMiB = gap;
-            window.push(p.cpuHistory, gap);
-            window.push(p.rssHistory, gap);
+            p.sample(d.intervalMs, steps, false, tracked_.contains(id));
         }
-        if (sampleNs_ - absentSince_.value(id) >= 60 * second || retained >= 4096) {
+        const bool priority = reserved > 0 && tracked_.contains(id);
+        if (retentionNs_ - absentSince_.value(id) >= 60 * second ||
+            (!priority && (!remainingRows || p.cpuHistory.size() > remainingPoints))) {
             absentSince_.remove(id);
             continue;
         }
-        ++retained;
+        if (priority) --reserved;
+        else {
+            --remainingRows;
+            remainingPoints -= p.cpuHistory.size();
+        }
         d.processes.append(std::move(p));
     }
     if (d.processesComplete) haveProcessBaseline_ = true;

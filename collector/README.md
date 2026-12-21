@@ -1,4 +1,4 @@
-# embwave-collector · M3
+# embwave-collector · M5
 
 在 Linux x86_64 和 AArch64 上以前台普通用户进程运行。一次启动对应一个采集会话。读取 procfs、sysfs 和本地挂载点，无需更改业务程序。采集器不打开监听端口，不读取完整命令行、环境变量、业务报文或其他进程内存。
 
@@ -32,7 +32,7 @@ cmake --build build --parallel 2
 | `--interval-ms N` | 全量快照周期，500～5000 毫秒，默认 1000。文件系统按至少 10 秒间隔刷新 |
 | `--format jsonl` | 默认格式，每行一个 UTF-8 JSON 对象，原始计数值使用整数 |
 | `--format protobuf` | stdout 二进制流，需使用无伪终端的管道或文件重定向 |
-| `--managed` | M3 桌面受控模式。从 stdin 接收以换行结尾的 PING 和 STOP，控制流关闭或 15 秒无心跳时退出 |
+| `--managed` | 桌面受控模式。从 stdin 接收以换行结尾的 PING、STOP 和 PATHS，控制流关闭或 15 秒无心跳时退出 |
 | `--version`、`--help` | 版本与用法 |
 
 首帧只建立差分基线，速率从第二帧开始出现。JSONL 的缺测标为 `null`，命令行预览显示 `-`。标准错误仅用于诊断。退出码 0 表示正常结束、停止或读端关闭，1 表示运行故障，2 表示参数错误。
@@ -46,10 +46,18 @@ build-linux/collector/embwave-collector --count 10 | python3 tools/preview.py --
 **Windows 远程预览** 需要本机 Python 和 OpenSSH。指定已编译的 Linux 目标文件，首次连接请核对 SSH 主机指纹。可用 `--known-hosts FILE` 限定已核对的密钥文件并拒绝未知密钥。临时目录在设备 `/tmp` 下，需要可写、允许执行。命令默认采 10 帧，远程预览的 `--count` 范围为 1～3600。脚本在设备端使用 shell 临时文件，结束时尝试清理，中断后应检查是否有本会话残留。
 
 ```powershell
-python tools/preview.py --target user@device --binary dist/EmbWave-M3/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
+python tools/preview.py --target user@device --binary dist/EmbWave-M5/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
 ```
 
-将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M3/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M5/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+
+## M5 按需读取可执行文件路径
+
+普通命令行采集和受控模式首次采样均不读取可执行文件路径。受控采集器会在快照中标记 `collector.supports_paths=true`。客户端只有在当前会话确认此能力后才能发送订阅。旧版采集器缺少该标记，仍能提供基础进程指标。
+
+- 控制通道使用 ASCII，每条指令以单个 LF 结尾。`PATHS 42:15710 180:15742` 将订阅替换为两个进程实例。每项为十进制 PID 和 Linux 启动 tick，取当前采集会话中的 `pid` 和 `start_ticks`。一次最多 16 项，单独发送 `PATHS` 即可取消全部订阅。非法指令会结束受控会话。仅 `PING` 续期，`STOP` 停止采集。
+- 采集器只对两个字段均匹配的实例读取 `/proc/<pid>/exe` 符号链接，与 `stat` 和 `status` 使用同一进程目录描述符。每条路径最多 4095 个原始字节，不打开目标文件。PID 复用后，新实例不会继承旧订阅。
+- 未订阅时省略 Protobuf 字段 `Process.exe_path`，JSONL 为 `null`。已订阅但权限不足、内核线程无映像、链接消失或路径过长时传空字符串，基础指标和进程表完整性不受影响。成功时传路径文本，保留内核附加的 ` (deleted)` 标识。非法 UTF-8 字节使用替代字符显示。路径只供辨认，不能单独作为进程身份。
 
 ## 快照语义
 
@@ -60,7 +68,7 @@ python tools/preview.py --target user@device --binary dist/EmbWave-M3/collectors
 - `processes_complete=false` 表示全量遍历未完成或枚举到的进程有漏读。PC 不应据此推断退出。UID 缺失不会单独使名单失效。账户的 procfs 可见性决定进程范围。相邻采样之间的短进程可能被漏掉。
 - 按网卡分别返回 RX、TX、包、错误和丢弃累计量。速率为字节增量除以单调时间差。首次、接口改变或计数倒退时重建相应基准。MB/s 除数为 1,000,000，Mbit/s 除数为 125,000。SSH 流量也可能计入业务网卡，网卡吞吐量不能等同于某个进程的吞吐量。
 - 文件系统按本地类型白名单读取，避免遍历网络、FUSE、autofs 和常见伪挂载。容量使用 statvfs，已用为总块数减空闲块数，可用取非特权用户可用块数。百分比是已用除以总量，受保留块影响可与 df 不同。读取错误附原因并省略容量。缓存时间见 `filesystems_sample_ns`。不要跨绑定挂载累加。
-- `sample_us` 为读取快照耗时，不含编码、写出和 SSH。自身 CPU 和 RSS 取自同批进程表。同步发送时无额外发送队列，`dropped_snapshots` 为 0，`skipped_intervals` 单独记录调度跳过的周期。输出管道持续堵塞约 15 秒会报错退出。M3 通过受控模式接收心跳和停止指令，桌面端固定 1 Hz，详见 [M3 会话协议](../docs/m3-ssh.md)。
+- `sample_us` 为读取快照耗时，不含编码、写出和 SSH。自身 CPU 和 RSS 取自同批进程表。同步发送时无额外发送队列，`dropped_snapshots` 为 0，`skipped_intervals` 单独记录调度跳过的周期。输出管道持续堵塞约 15 秒会报错退出。详见 [M3 会话协议](../docs/m3-ssh.md) 和 [M4 采样周期设置](../docs/m4-fleet.md)。
 
 ## Protobuf 互操作验证
 
@@ -77,6 +85,6 @@ build-linux/collector/embwave-collector --format protobuf --count 31 > build-lin
 PYTHONPATH=build-linux/generated python3 tests/proto_check.py build-linux/live.bin
 ```
 
-配对样本刻意包含非法 UTF-8、控制字符、64 位整数边界和失效挂载，只用于解码比对。性能统计请使用正常连续采样文件。真实快照包含进程名、主机及地址等信息，避免提交到仓库或公开发送。
+配对样本刻意包含非法 UTF-8、控制字符、64 位整数边界和失效挂载，只用于解码比对。性能统计请使用正常连续采样文件。真实快照可能包含进程名、主机及地址、已订阅进程的可执行文件路径等信息，避免提交到仓库或公开发送。
 
 可选的 [load_probe.py](../tests/load_probe.py) 仅在空闲测试机上手动运行。以可写本地临时目录为工作路径，执行 `python3 /path/to/tests/load_probe.py /path/to/embwave-collector`。它会短暂启动一到两个低优先级压缩线程，触碰约 8 MiB 内存，并分配和回收 2 MiB 临时文件空间。详见 [M2 实测记录](../docs/m2-validation.md)。

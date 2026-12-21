@@ -368,6 +368,10 @@ class Attempt {
                 send("PING\n");
                 heartbeat.setRemainingTime(2000);
             }
+            if (callbacks_.pathUpdate) {
+                const auto update = callbacks_.pathUpdate();
+                if (!update.isEmpty()) send(update);
+            }
             if (!receive(input)) remoteExit();
             while (input.size() >= 4) {
                 const quint32 size = qFromBigEndian<quint32>(input.constData());

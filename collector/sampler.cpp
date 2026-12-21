@@ -59,17 +59,18 @@ Host probeHost() {
 
 } // namespace
 
-Sampler::Sampler(uint32_t interval_ms)
+Sampler::Sampler(uint32_t interval_ms, bool managed)
     : data_{}, processes_(sysconf(_SC_CLK_TCK), sysconf(_SC_PAGESIZE)) {
     data_.host = probeHost();
     data_.pid = static_cast<uint32_t>(getpid());
     data_.interval_ms = interval_ms;
+    data_.supports_paths = managed;
     data_.session_id = lineFrom("/proc/sys/kernel/random/uuid");
     if (data_.session_id.empty())
         data_.session_id = std::to_string(data_.pid) + "-" + std::to_string(monotonicNs());
 }
 
-const Snapshot& Sampler::sample(uint64_t skipped_intervals) {
+const Snapshot& Sampler::sample(uint64_t skipped_intervals, const PathTargets& paths) {
     const auto now = monotonicNs();
     auto& s = data_;
     if (s.seq) s.elapsed_ns = now - s.monotonic_ns;
@@ -77,7 +78,7 @@ const Snapshot& Sampler::sample(uint64_t skipped_intervals) {
     s.monotonic_ns = now;
     s.skipped_intervals = skipped_intervals;
     s.system = system_.sample(now);
-    s.tasks = processes_.sample(now);
+    s.tasks = processes_.sample(now, paths);
     s.thread_count = 0;
     s.rss_bytes.reset();
     s.cpu_pct.reset();
@@ -88,6 +89,7 @@ const Snapshot& Sampler::sample(uint64_t skipped_intervals) {
             s.cpu_pct = process.cpu_pct;
         }
     }
+    if (!s.rss_bytes) s.tasks.complete = false; // A full list must include this collector.
     // Mount statistics have their own cadence and an explicit timestamp.
     if (s.seq == 1 || now - s.filesystems_sample_ns >= 10000000000ULL) {
         s.filesystems_sample_ns = now;

@@ -51,6 +51,10 @@ constexpr Task tasks[] = {
 };
 constexpr Task transient{"adc_test", 2750, 0, 2, 16.8, 44};
 
+QDateTime observedTime(qint64 now) {
+    return QDateTime(QDate::currentDate(), QTime(14, 32, 20)).addSecs(now - start);
+}
+
 void push(QVector<double> &v, double point) {
     if (v.size() >= samples)
         v.removeFirst();
@@ -94,7 +98,7 @@ void sampleDevice(Device &d, int index, qint64 now) {
     const double noise = variation(now, index);
     if (d.online) {
         const qint64 uptime = b.uptime + now - start;
-        d.lastSample = QDateTime(QDate::currentDate(), QTime(14, 32, 20)).addSecs(now - start);
+        d.lastSample = observedTime(now);
         d.uptime = (uptime >= 86400 ? QStringLiteral("%1d ").arg(uptime / 86400) : QString())
                  + QTime(0, 0).addSecs(int(uptime % 86400)).toString("HH:mm:ss");
         const double event = pulse(now);
@@ -135,11 +139,14 @@ void sampleDevice(Device &d, int index, qint64 now) {
     }
 }
 
-void sampleProcess(Process &p, const Task &task, int index, qint64 now, bool online) {
+void sampleProcess(Process &p, const Task &task, int index, qint64 now, bool online, bool tracked = false) {
     if (p.exited)
         return;
     const bool available = online && now >= p.started;
     if (available) {
+        p.lastSeen = observedTime(now);
+        if (!p.firstSeen.isValid()) p.firstSeen = p.lastSeen;
+        p.runtimeSeconds = now - p.started;
         const double v = variation(now, task.pid % 17 + index);
         p.cpu = task.cpu * (1 + v * 0.07);
         p.rssMiB = task.rss + std::round(2 * std::sin((now - start) / 25.0));
@@ -149,8 +156,7 @@ void sampleProcess(Process &p, const Task &task, int index, qint64 now, bool onl
             p.cpu += (27 - p.cpu) * pulse(now);
         p.fresh = now - p.started < 10;
     }
-    push(p.cpuHistory, available ? p.cpu : gap);
-    push(p.rssHistory, available ? p.rssMiB : gap);
+    p.sample(1000, 1, available, tracked);
 }
 
 Process createProcess(const Task &task, int index, qint64 now) {
@@ -159,6 +165,7 @@ Process createProcess(const Task &task, int index, qint64 now) {
     p.name = QString::fromLatin1(task.pid == 2831 ? b.worker :
                                  task.pid == 2833 ? b.transport : task.name);
     p.pid = task.pid;
+    p.bootId = QString("demo-%1").arg(index);
     p.started = now - (task.pid == 1 ? b.uptime : task.age);
     p.user = task.pid <= 1082 ? "root" : (index == 2 ? "dev" : "nvidia");
     p.threads = task.threads;
@@ -171,18 +178,6 @@ Process createProcess(const Task &task, int index, qint64 now) {
     return p;
 }
 
-QString logEvent(qint64 now, const Process &p) {
-    const auto time = QTime(14, 32, 20).addSecs(int((now - start) % 86400));
-    return QStringLiteral("%1   %2 %3    PID %4")
-        .arg(time.toString("HH:mm:ss"), p.name,
-             p.exited ? QStringLiteral("已退出") : QStringLiteral("已启动")).arg(p.pid);
-}
-
-void stopProcess(Process &p) {
-    p.exited = true;
-    p.fresh = false;
-    p.state = QStringLiteral("已退出");
-}
 } // namespace
 
 DemoSource::DemoSource() {
@@ -194,6 +189,8 @@ DemoSource::DemoSource() {
         d.arch = i == 2 ? "x86_64" : "ARM64";
         d.os = i == 2 ? "Ubuntu 24.04" : "Ubuntu 22.04";
         d.hostname = d.name.toLower();
+        d.bootId = QString("demo-%1").arg(i);
+        d.supportsPaths = true;
         d.cpuModel = i == 2 ? "AMD Ryzen 7 7700" : "ARM Cortex-A78AE";
         d.board = i == 2 ? "Linux PC" : i == 0 ? "Jetson AGX Orin" : "Jetson Orin NX";
         d.kernel = i == 2 ? "6.8.0-generic" : "5.15.148-tegra";
@@ -216,16 +213,16 @@ DemoSource::DemoSource() {
             sampleDevice(d, i, start - ago);
         for (const auto &task : tasks)
             d.processes.append(createProcess(task, i, start));
-        d.events.append(logEvent(start - tasks[3].age, d.processes[3]));
         if (i == 0) {
             Task previous = transient;
             previous.age = 113;
             auto p = createProcess(previous, i, start - 15);
-            stopProcess(p);
+            p.finish(observedTime(start - 15), "已退出");
             taskExits_.insert(p.started, start - 15);
-            d.events.append(logEvent(start - 15, p));
+            d.recordProcessEvent(p, p.exitedAt, p.exitReason);
             d.processes.append(p);
         }
+        d.recordProcessEvent(d.processes[3], d.processes[3].firstSeen, "已启动");
         countProcesses(d);
         data_.devices.append(std::move(d));
     }
@@ -236,9 +233,11 @@ void DemoSource::advance() {
     for (int i = 0; i < data_.devices.size(); ++i) {
         auto &d = data_.devices[i];
         sampleDevice(d, i, now);
+        const auto tracked = tracked_.value(i);
         for (qsizetype n = 0; n < d.processes.size(); ++n) {
             const Task &spec = n < qsizetype(std::size(tasks)) ? tasks[n] : transient;
-            sampleProcess(d.processes[n], spec, i, now, d.online);
+            auto &p = d.processes[n];
+            sampleProcess(p, spec, i, now, d.online, tracked.contains(p.key()));
         }
     }
 
@@ -255,17 +254,20 @@ void DemoSource::advance() {
         return;
     if (d.processes.last().pid == transient.pid && !d.processes.last().exited) {
         auto &p = d.processes.last();
-        stopProcess(p);
+        p.finish(d.lastSample, "已退出");
         taskExits_.insert(p.started, now);
         taskCountdown_ = 55;
     } else {
         d.processes.append(createProcess(transient, 0, now));
         taskCountdown_ = 12;
     }
-    d.events.prepend(logEvent(now, d.processes.last()));
+    d.recordProcessEvent(d.processes.last(), d.lastSample,
+                         d.processes.last().exited ? "已退出" : "已启动");
     countProcesses(d);
-    if (d.events.size() > 32)
-        d.events.removeLast();
+}
+
+void DemoSource::setTracked(int index, const QSet<ProcessKey> &keys) {
+    if (index >= 0 && index < data_.devices.size()) tracked_.insert(index, keys);
 }
 
 void DemoSource::setOnline(int index, bool online) {

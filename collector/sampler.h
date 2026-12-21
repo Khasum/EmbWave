@@ -22,6 +22,7 @@ struct Snapshot {
     std::optional<double> cpu_pct;
     uint64_t sample_us = 0, skipped_intervals = 0;
     uint64_t thread_count = 0, filesystems_sample_ns = 0;
+    bool supports_paths = false;
     SystemSample system;
     ProcessScan tasks;
     MountScan storage;
@@ -31,8 +32,8 @@ uint64_t monotonicNs();
 
 class Sampler {
 public:
-    explicit Sampler(uint32_t interval_ms);
-    const Snapshot& sample(uint64_t skipped_intervals);
+    explicit Sampler(uint32_t interval_ms, bool managed = false);
+    const Snapshot& sample(uint64_t skipped_intervals, const PathTargets& paths = {});
 private:
     Snapshot data_;
     SystemSampler system_;

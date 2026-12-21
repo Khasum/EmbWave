@@ -149,11 +149,13 @@ def snapshots(cmd):
             check_rates(frame, previous)
             stats = frame["collector"]
             check(stats["pid"] == sample.pid and stats["sample_us"] >= 0, "collector statistics")
+            check(stats["supports_paths"] is False, "unmanaged path requests disabled")
             rows = frame["processes"]
             check(len(rows) == frame["process_count"], "process count")
             check(sum(p["threads"] for p in rows) == frame["thread_count"], "thread count")
             check(isinstance(frame["processes_complete"], bool), "process scan completeness")
             for p in rows:
+                check(p["exe_path"] is None, "unsolicited path in normal snapshot")
                 if p["pid"] == sleeper.pid and p["ppid"] == os.getpid():
                     check(p["uid"] in (None, os.geteuid()), "sleep effective UID")
                     check(p["rss_bytes"] % frame["host"]["page_size"] == 0, "RSS page units")
@@ -188,7 +190,9 @@ def broken_pipe(cmd):
 
 
 def managed_session(cmd):
-    for mode in ("stop", "eof", "invalid"):
+    invalid = (b"NOPE", b"PATHS 0:1", b"PATHS 1:-1", b"PATHS 1:18446744073709551616",
+               b"PATHS" + b" 1:1" * 17, b"PATHS 1:1 extra")
+    for mode in ("stop", "eof", *invalid):
         child = sp.Popen(cmd + ["--managed", "--count", "0", "--interval-ms", "5000"],
                          stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
         try:
@@ -200,12 +204,12 @@ def managed_session(cmd):
                 time.sleep(0.03)
                 child.stdin.write(b"NG\nPING\nSTOP\n")
                 child.stdin.flush()
-            elif mode == "invalid":
-                child.stdin.write(b"NOPE\n")
+            elif isinstance(mode, bytes):
+                child.stdin.write(mode + b"\n")
                 child.stdin.flush()
             else:
                 child.stdin.close()
-            check(child.wait(timeout=2) == int(mode == "invalid"), "managed " + mode)
+            check(child.wait(timeout=2) == int(isinstance(mode, bytes)), "managed control")
         finally:
             stop(child)
             child.stdin.close()
@@ -213,14 +217,55 @@ def managed_session(cmd):
             child.stderr.close()
 
 
+def managed_paths(cmd):
+    # A full subscription spans several reads of the collector's control pipe.
+    # Query the collector itself to avoid depending on access to other users.
+    child = sp.Popen(cmd + ["--managed", "--count", "0", "--interval-ms", "500"],
+                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    try:
+        def snapshot():
+            check(select.select([child.stdout], [], [], 5)[0], "path sample timeout")
+            frame = json.loads(child.stdout.readline())
+            check(frame["collector"]["supports_paths"] is True, "managed path support")
+            for row in frame["processes"]:
+                if row["pid"] != child.pid:
+                    check(row["exe_path"] is None, "unrequested path in managed snapshot")
+            return next(p for p in frame["processes"] if p["pid"] == child.pid)
+
+        first = snapshot()
+        check(first["exe_path"] is None, "initial managed path set")
+        target = "{}:{}".format(child.pid, first["start_ticks"]).encode()
+        stale = "{}:{}".format(child.pid, first["start_ticks"] + 1).encode()
+        child.stdin.write(b"PING\nPAT")
+        child.stdin.flush()
+        child.stdin.write(b"HS" + b" 2147483647:18446744073709551615" * 15 + b" " + target + b"\n")
+        child.stdin.flush()
+        current = snapshot()
+        check(current["exe_path"] == os.fsdecode(os.path.realpath(cmd[0])), "requested path")
+        child.stdin.write(b"PATHS " + stale + b"\n")
+        child.stdin.flush()
+        check(snapshot()["exe_path"] is None, "stale instance path request")
+        child.stdin.write(b"PATHS " + target + b"\nPATHS\nPING\n")
+        child.stdin.flush()
+        check(snapshot()["exe_path"] is None, "empty path set")
+        child.stdin.write(b"STOP\n")
+        child.stdin.flush()
+        check(child.wait(timeout=3) == 0, "managed stop after path updates")
+    finally:
+        stop(child)
+        child.stdin.close()
+        child.stdout.close()
+
+
 def main():
     cmd = [sys.argv[1], "--format", "jsonl"]
     count, seen = snapshots(cmd)
     broken_pipe(cmd)
     managed_session(cmd)
+    managed_paths(cmd)
     invalid = sp.run(cmd + ["--count", "invalid"], timeout=3, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     check(invalid.returncode > 0, "invalid argument must be rejected")
-    print("PASS: 3 snapshots, {} visible processes, sleep {}, broken pipe and invalid arguments".format(
+    print("PASS: 3 snapshots, {} visible processes, sleep {}, managed paths, pipe and arguments".format(
         count, "verified" if seen else "not visible"))
 
 

@@ -37,13 +37,18 @@ struct Binding {
 Binding binding(int index, const Device &device, const Process &p)
 {
     return {index, p.pid, p.started, p.name,
-            device.bootId.isEmpty() ? device.sessionId : device.bootId};
+            !p.bootId.isEmpty() ? p.bootId : device.bootId.isEmpty() ? device.sessionId : device.bootId};
 }
+
+const QStringList metricNames{"CPU", "RSS", "线程数"};
+const QStringList metricUnits{"%", " MiB", ""};
 
 struct Layout {
     QString title = QStringLiteral("网卡吞吐量");
     std::array<int, 2> endpoints{0, 0}; // TX, RX
     std::array<Binding, 2> processes{};
+    std::array<int, 2> metrics{};
+    std::array<bool, 2> explicitProcess{};
 };
 
 struct Workspace {
@@ -80,6 +85,7 @@ struct DashboardPage::Impl final : QObject {
     QLineEdit *title = new QLineEdit;
     std::array<QComboBox *, 2> endpoint{new QComboBox, new QComboBox};
     std::array<QComboBox *, 2> source{new QComboBox, new QComboBox};
+    std::array<QComboBox *, 2> metric{new QComboBox, new QComboBox};
 
     explicit Impl(DashboardPage *page) : QObject(page)
     {
@@ -121,7 +127,7 @@ struct DashboardPage::Impl final : QObject {
         editor->setObjectName("panel");
         editor->setFixedWidth(242);
         auto *fields = new QVBoxLayout(editor);
-        fields->setSpacing(8);
+        fields->setSpacing(6);
         auto *caption = new QLabel("图表属性");
         caption->setObjectName("section");
         fields->addWidget(caption);
@@ -146,11 +152,24 @@ struct DashboardPage::Impl final : QObject {
             source[i]->setObjectName(i ? "dashboardRightSource" : "dashboardLeftSource");
             source[i]->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             source[i]->setMaxVisibleItems(16);
-            fields->addWidget(new QLabel(i ? "右图 · 进程 CPU" : "左图 · 进程 CPU"));
+            auto *row = new QHBoxLayout;
+            row->addWidget(new QLabel(i ? "右图 · 进程" : "左图 · 进程"),1);
+            metric[i]->setObjectName(i ? "dashboardRightMetric" : "dashboardLeftMetric");
+            metric[i]->addItems(metricNames);
+            metric[i]->setMinimumWidth(96);
+            row->addWidget(metric[i]);
+            fields->addLayout(row);
             fields->addWidget(source[i]);
+            connect(metric[i], &QComboBox::activated, this, [this, i](int index) {
+                auto &draft=workspaces[active].draft;
+                if (!draft || index<0 || index>=metricNames.size()) return;
+                draft->metrics[i]=index;
+                draw();
+            });
             connect(source[i], &QComboBox::activated, this, [this, i](int index) {
                 if (!workspaces[active].draft || index < 0 || index >= choices.size()) return;
                 workspaces[active].draft->processes[i] = choices.at(index);
+                workspaces[active].draft->explicitProcess[i]=true;
                 hint->setText("编辑预览");
                 draw();
             });
@@ -165,6 +184,10 @@ struct DashboardPage::Impl final : QObject {
         connect(swap, &QPushButton::clicked, this, [this] {
             auto &processes = workspaces[active].draft->processes;
             std::swap(processes[0], processes[1]);
+            auto &metrics = workspaces[active].draft->metrics;
+            std::swap(metrics[0], metrics[1]);
+            auto &chosen=workspaces[active].draft->explicitProcess;
+            std::swap(chosen[0],chosen[1]);
             syncEditor();
             draw();
         });
@@ -185,7 +208,8 @@ struct DashboardPage::Impl final : QObject {
             workspace.customEndpoints = true;
             // Once a user explicitly assigns a process, retain that instance.
             for (int i=0; i<2; ++i)
-                if (!workspace.saved.processes[i].sameInstance(workspace.draft->processes[i]))
+                if (workspace.draft->explicitProcess[i] ||
+                    !workspace.saved.processes[i].sameInstance(workspace.draft->processes[i]))
                     workspace.followCollector[i] = false;
             workspace.saved = *workspace.draft;
             workspace.draft.reset();
@@ -297,6 +321,7 @@ struct DashboardPage::Impl final : QObject {
             return;
 
         title->setText(draft->title);
+        for (int i=0; i<2; ++i) metric[i]->setCurrentIndex(draft->metrics[i]);
         apply->setEnabled(!draft->title.isEmpty());
         updateChoices(true);
     }
@@ -328,9 +353,12 @@ struct DashboardPage::Impl final : QObject {
             endpoint[i]->addItems(interfaces);
             endpoint[i]->setCurrentIndex(draft->endpoints[i]);
             source[i]->clear();
-            for (const auto &key : choices)
+            for (const auto &key : choices) {
                 source[i]->addItem(QString("%1 / %2  ·  %3")
                     .arg(snapshot.devices.at(key.device).name, key.name, QString::number(key.pid)));
+                source[i]->setItemData(source[i]->count()-1,
+                    QString("PID %1  ·  启动标识 %2").arg(key.pid).arg(key.started),Qt::ToolTipRole);
+            }
             source[i]->setPlaceholderText("待匹配");
             const auto selected = std::find_if(choices.cbegin(),choices.cend(),[&](const Binding &b) {
                 return b.sameInstance(draft->processes[i]);
@@ -379,6 +407,7 @@ struct DashboardPage::Impl final : QObject {
         drawNetwork(layout);
         for (int i = 0; i < 2; ++i) {
             const auto &key = layout.processes[i];
+            const int type=layout.metrics[i];
             const QColor color = i ? violet : blue;
             QString label = "进程";
             QString reading = ws.seeded ? "待匹配" : "等待采样";
@@ -392,31 +421,57 @@ struct DashboardPage::Impl final : QObject {
                     if (proc.pid != key.pid || !binding(key.device, device, proc).sameInstance(key))
                         continue;
                     label = device.name + " · " + proc.name;
-                    values = visibleHistory(proc.cpuHistory,age);
-                    reading = proc.exited ? "已退出" : proc.uncertain ? "未知" : number(proc.cpu, "%");
+                    const auto &all=type==0 ? proc.cpuHistory : type==1 ? proc.rssHistory : proc.threadHistory;
+                    // Long subscriptions use the same sample spacing. Keep the
+                    // dashboard on its common minute, never compress ten minutes.
+                    const auto minute=all.last(std::min<qsizetype>(all.size(),(all.size()-1)*60/proc.historySeconds+1));
+                    if (proc.exited && proc.lastSeen.isValid() && device.lastSample.isValid())
+                        age+=std::clamp(proc.lastSeen.msecsTo(device.lastSample)/1000.,0.,65.);
+                    values = visibleHistory(minute,age);
+                    reading = proc.exited ? "已退出" : proc.uncertain ? "未知" :
+                        type==2 ? QString::number(proc.threads) : number(type==0 ? proc.cpu : proc.rssMiB,metricUnits[type]);
                     break;
                 }
                 if (device.live && key.pid) label += " · " + QString::number(key.pid);
                 if (!device.online)
                     reading = "离线";
             }
-            double top = live() ? 5 : 50, minimum = std::numeric_limits<double>::infinity();
+            double top = type==2 ? 4 : (live() || type==1) ? 5 : 50;
+            double minimum = std::numeric_limits<double>::infinity();
             for (double value : values) {
                 if (!std::isfinite(value))
                     continue;
                 minimum = qMin(minimum, value);
-                const double step = live() && value < 50 ? 5 : 50;
+                const double step = type==2 ? 4 : (live() || type==1) && value < 50 ? 5 : 50;
                 top = qMax(top, std::ceil(value / step) * step);
             }
-            const double bottom = !live() && std::isfinite(minimum) && minimum >= top - 40 ? top - 40 : 0;
-            cpu[i]->setAccessibleName(label + "  CPU");
+            const double bottom = !live() && type==0 && std::isfinite(minimum) && minimum >= top - 40 ? top - 40 : 0;
+            const auto &metricName=metricNames[type];
+            cpu[i]->setAccessibleName(label + "  " + metricName);
             cpu[i]->setAccessibleDescription(reading);
-            cpu[i]->setData(label + "  CPU", reading, {{"CPU", color, values, age}}, bottom, top, "%");
+            cpu[i]->setData(label + "  " + metricName, reading,
+                            {{metricName, color, values, age}}, bottom, top, metricUnits[type].trimmed());
         }
+        auto *page=static_cast<DashboardPage *>(parent());
+        if (page->trackingChanged) page->trackingChanged();
     }
 };
 
 DashboardPage::DashboardPage(QWidget *parent) : QWidget(parent), ui_(new Impl(this)) {}
+
+QSet<ProcessKey> DashboardPage::tracked(int deviceIndex) const
+{
+    QSet<ProcessKey> keys;
+    for (const auto &ws : ui_->workspaces) {
+        for (const auto *layout : {&ws.saved, ws.draft ? &*ws.draft : nullptr}) {
+            if (!layout) continue;
+            for (const auto &p : layout->processes)
+                if (p.device==deviceIndex && p.pid>0)
+                    keys.insert(ProcessKey{p.boot,p.pid,p.started});
+        }
+    }
+    return keys;
+}
 
 QString DashboardPage::cadence() const
 {
@@ -476,17 +531,21 @@ void DashboardPage::refresh(const Snapshot &snapshot, int workspace)
     ui_->draw();
 }
 
-void DashboardPage::addProcess(int device, const Process &process)
+void DashboardPage::addProcess(int device, const Process &process, int metric)
 {
-    if (device < 0 || device >= ui_->snapshot.devices.size() || process.exited || process.uncertain)
+    if (device < 0 || device >= ui_->snapshot.devices.size() || process.exited || process.uncertain ||
+        metric < 0 || metric >= metricNames.size())
         return;
     auto &workspace = ui_->workspaces[ui_->active];
     if (!workspace.draft)
         workspace.draft = workspace.saved;
     auto &targets = workspace.draft->processes;
     const Binding key = binding(device, ui_->snapshot.devices.at(device), process);
-    const int slot = key.sameInstance(targets[0]) || targets[0].device < 0 ? 0 : 1;
+    const int slot = targets[0].device < 0 ||
+        (key.sameInstance(targets[0]) && workspace.draft->metrics[0]==metric) ? 0 : 1;
     targets[slot] = key;
+    workspace.draft->metrics[slot] = metric;
+    workspace.draft->explicitProcess[slot] = true;
     ui_->syncEditor();
     ui_->hint->setText((slot ? QStringLiteral("右图预览 · ") : QStringLiteral("左图预览 · "))
                        + process.name);

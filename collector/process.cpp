@@ -55,7 +55,11 @@ bool parseStat(std::string_view input, uint64_t page_size, Process &out) {
         !number(field[20], out.threads) || !number(field[22], out.start_ticks) ||
         !number(field[23], out.virt_bytes) || !number(field[24], pages)) return false;
     constexpr auto limit = std::numeric_limits<uint64_t>::max();
-    if (limit - user < system || pages > limit / page_size) return false;
+    // An unusable identity or count must degrade this row to a partial scan,
+    // not overflow a wire field and make the desktop reject the whole frame.
+    if (out.ppid < 0 || out.threads > std::numeric_limits<int>::max() ||
+        out.start_ticks > std::numeric_limits<int64_t>::max() ||
+        limit - user < system || pages > limit / page_size) return false;
     out.state.assign(field[3]);
     out.cpu_ticks = user + system;
     out.rss_bytes = pages * page_size;
@@ -78,8 +82,8 @@ std::optional<uint32_t> effectiveUid(std::string_view status) {
     return std::nullopt;
 }
 
-// A single page covers stat and the identity header of status. Do not read
-// cmdline, environ, exe, or any process memory.
+// Reuse one bounded buffer for stat, the identity header of status and the
+// requested symlink text. Do not read cmdline, environ or process memory.
 using Buffer = std::array<char, 4096>;
 std::string_view readProc(int directory, const char *name, Buffer &buffer) {
     const int file = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -93,14 +97,26 @@ std::string_view readProc(int directory, const char *name, Buffer &buffer) {
     return {buffer.data(), static_cast<size_t>(count)};
 }
 
-bool readProcess(int root, const char *name, long page_size, Process &out) {
-    // Resolve both files relative to one directory. A PID recycled during the
-    // scan must not give an old stat record a different process's UID.
+bool readProcess(int root, const char *name, long page_size, const PathTargets &paths, Process &out) {
+    // Resolve all entries relative to one procfs PID directory descriptor.
+    // PID reuse cannot redirect the status or exe read to a different task.
     const int dir = openat(root, name, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (dir < 0) return false;
     Buffer buffer;
     const bool ok = parseStat(readProc(dir, "stat", buffer), page_size, out);
     if (ok) out.uid = effectiveUid(readProc(dir, "status", buffer));
+    if (ok && paths.count({out.pid, out.start_ticks})) {
+        // Only inspect the link. Never open the executable or publish a
+        // truncated path. Denied access and kernel threads are normal.
+        ssize_t length;
+        do {
+            length = readlinkat(dir, "exe", buffer.data(), buffer.size());
+        } while (length < 0 && errno == EINTR);
+        if (length > 0 && static_cast<size_t>(length) < buffer.size())
+            out.exe_path.emplace(buffer.data(), static_cast<size_t>(length));
+        else
+            out.exe_path.emplace();
+    }
     close(dir);
     return ok;
 }
@@ -110,7 +126,7 @@ bool readProcess(int root, const char *name, long page_size, Process &out) {
 ProcessSampler::ProcessSampler(long hz, long page_size, std::string proc_root)
     : hz_(hz), page_size_(page_size), root_(std::move(proc_root)) {}
 
-ProcessScan ProcessSampler::sample(uint64_t monotonic_ns) {
+ProcessScan ProcessSampler::sample(uint64_t monotonic_ns, const PathTargets &paths) {
     ProcessScan scan;
     const auto closeDir = [](DIR *dir) { closedir(dir); };
     std::unique_ptr<DIR, decltype(closeDir)> root(opendir(root_.c_str()), closeDir);
@@ -131,7 +147,7 @@ ProcessScan ProcessSampler::sample(uint64_t monotonic_ns) {
         }
         Process process;
         if (!number(entry->d_name, process.pid) || process.pid <= 0) continue;
-        if (!readProcess(dirfd(root.get()), entry->d_name, page_size_, process)) {
+        if (!readProcess(dirfd(root.get()), entry->d_name, page_size_, paths, process)) {
             ++scan.skipped;
             continue;
         }
@@ -141,7 +157,10 @@ ProcessScan ProcessSampler::sample(uint64_t monotonic_ns) {
             const double seconds = double(monotonic_ns - previous_ns_) / 1e9;
             process.cpu_pct = 100.0 * (process.cpu_ticks - old->second.cpu_ticks) / hz_ / seconds;
         }
-        next.emplace(process.pid, Counters{process.start_ticks, process.cpu_ticks});
+        if (!next.emplace(process.pid, Counters{process.start_ticks, process.cpu_ticks}).second) {
+            ++scan.skipped;
+            continue;
+        }
         scan.processes.push_back(std::move(process));
     }
     previous_ = std::move(next);

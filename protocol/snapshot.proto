@@ -51,6 +51,8 @@ message Collector {
   optional uint64 sample_us = 5;
   optional uint64 skipped_intervals = 6;
   optional uint64 dropped_snapshots = 7;
+  // Only managed collectors advertising this flag accept PATHS subscriptions.
+  optional bool supports_paths = 8;
 }
 
 message Cpu {
@@ -100,6 +102,8 @@ message Process {
   optional uint64 virt_bytes = 9;
   optional uint32 uid = 10;
   optional double cpu_pct = 11;
+  // /proc/<pid>/exe display hint. Absent if not requested; empty if unavailable.
+  optional string exe_path = 12;
 }
 
 message Filesystem {

@@ -10,7 +10,7 @@
 namespace embwave {
 namespace {
 
-// Linux comm and mountpoint names need not be UTF-8. Replace invalid octets
+// Linux comm, executable and mount names need not be UTF-8. Replace invalid octets
 // before producing either a protobuf string or a JSON string.
 void appendText(std::string& out, std::string_view s, bool json) {
     static constexpr char hex[] = "0123456789abcdef";
@@ -205,6 +205,7 @@ std::string encode(const Snapshot& s, Format format) {
         w.field(5, "sample_us", s.sample_us);
         w.field(6, "skipped_intervals", s.skipped_intervals);
         w.field(7, "dropped_snapshots", 0); // synchronous writer, no sender queue
+        w.field(8, "supports_paths", s.supports_paths);
     });
     const auto& sys = s.system;
     out.field(9, "uptime_sec", sys.uptime_sec);
@@ -248,6 +249,7 @@ std::string encode(const Snapshot& s, Format format) {
         w.field(9, "virt_bytes", p.virt_bytes);
         w.field(10, "uid", p.uid);
         w.field(11, "cpu_pct", p.cpu_pct);
+        w.field(12, "exe_path", p.exe_path);
     });
     out.rows(16, "filesystems", s.storage.filesystems, [](Message& w, const Filesystem& f) {
         w.field(1, "mountpoint", f.mountpoint);
