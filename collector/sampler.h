@@ -32,12 +32,13 @@ uint64_t monotonicNs();
 
 class Sampler {
 public:
-    explicit Sampler(uint32_t interval_ms, bool managed = false);
+    explicit Sampler(uint32_t interval_ms, bool managed = false, bool system_only = false);
     const Snapshot& sample(uint64_t skipped_intervals, const PathTargets& paths = {});
 private:
     Snapshot data_;
     SystemSampler system_;
     ProcessSampler processes_;
+    bool system_only_;
 };
 
 enum class Format { JsonLines, Protobuf };

@@ -123,51 +123,84 @@ bool readProcess(int root, const char *name, long page_size, const PathTargets &
 
 } // namespace
 
-ProcessSampler::ProcessSampler(long hz, long page_size, std::string proc_root)
-    : hz_(hz), page_size_(page_size), root_(std::move(proc_root)) {}
+ProcessSampler::ProcessSampler(long hz, long page_size, std::string proc_root, size_t limit)
+    : hz_(hz), page_size_(page_size), root_(std::move(proc_root)),
+      limit_(std::min(max_processes, limit)) {}
 
-ProcessScan ProcessSampler::sample(uint64_t monotonic_ns, const PathTargets &paths) {
-    ProcessScan scan;
+void ProcessSampler::updateRates(Process *rows, size_t count, uint64_t monotonic_ns) {
+    // Both tables are in PID order. Merge in one pass, reusing the contiguous
+    // counter array instead of allocating a fresh hash node per PID per tick.
+    if (monotonic_ns > previous_ns_) {
+        const double seconds = double(monotonic_ns - previous_ns_) / 1e9;
+        auto old = previous_.begin();
+        for (size_t i = 0; i < count && old != previous_.end(); ++i) {
+            auto &p = rows[i];
+            while (old != previous_.end() && old->pid < p.pid) ++old;
+            if (old != previous_.end() && old->pid == p.pid && old->start_ticks == p.start_ticks &&
+                p.cpu_ticks >= old->cpu_ticks)
+                p.cpu_pct = 100.0 * (p.cpu_ticks - old->cpu_ticks) / hz_ / seconds;
+        }
+    }
+    previous_.clear();
+    previous_.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+        previous_.push_back({rows[i].pid, rows[i].start_ticks, rows[i].cpu_ticks});
+    previous_ns_ = monotonic_ns;
+}
+
+std::optional<Process> ProcessSampler::sampleSelf(uint64_t monotonic_ns) {
+    Process self;
+    self.pid = getpid();
+    Buffer buffer;
+    if (hz_ <= 0 || page_size_ <= 0 ||
+        !parseStat(readProc(AT_FDCWD, (root_ + "/self/stat").c_str(), buffer), page_size_, self)) {
+        previous_.clear();
+        return std::nullopt;
+    }
+    updateRates(&self, 1, monotonic_ns);
+    return self;
+}
+
+void ProcessSampler::sampleInto(ProcessScan &scan, uint64_t monotonic_ns, const PathTargets &paths) {
+    auto &rows = scan.processes;
+    rows.clear();
+    scan.complete = false;
+    scan.skipped = 0;
     const auto closeDir = [](DIR *dir) { closedir(dir); };
     std::unique_ptr<DIR, decltype(closeDir)> root(opendir(root_.c_str()), closeDir);
     if (!root || hz_ <= 0 || page_size_ <= 0) {
         previous_.clear();
-        return scan;
+        return;
     }
-    std::unordered_map<int, Counters> next;
-    next.reserve(previous_.size());
-    scan.processes.reserve(previous_.size());
+    rows.reserve(previous_.size());
     while (true) {
         errno = 0;
         const auto *entry = readdir(root.get());
         if (!entry) {
             // A working procfs must contain at least the collector itself.
-            scan.complete = errno == 0 && !scan.skipped && !scan.processes.empty();
+            scan.complete = errno == 0 && !scan.skipped && !rows.empty();
             break;
         }
         Process process;
         if (!number(entry->d_name, process.pid) || process.pid <= 0) continue;
-        if (!readProcess(dirfd(root.get()), entry->d_name, page_size_, paths, process)) {
+        if (rows.size() >= limit_ ||
+            !readProcess(dirfd(root.get()), entry->d_name, page_size_, paths, process)) {
             ++scan.skipped;
             continue;
         }
-        const auto old = previous_.find(process.pid);
-        if (old != previous_.end() && old->second.start_ticks == process.start_ticks &&
-            process.cpu_ticks >= old->second.cpu_ticks && monotonic_ns > previous_ns_) {
-            const double seconds = double(monotonic_ns - previous_ns_) / 1e9;
-            process.cpu_pct = 100.0 * (process.cpu_ticks - old->second.cpu_ticks) / hz_ / seconds;
-        }
-        if (!next.emplace(process.pid, Counters{process.start_ticks, process.cpu_ticks}).second) {
-            ++scan.skipped;
-            continue;
-        }
-        scan.processes.push_back(std::move(process));
+        rows.push_back(std::move(process));
     }
-    previous_ = std::move(next);
-    previous_ns_ = monotonic_ns;
-    std::sort(scan.processes.begin(), scan.processes.end(),
-              [](const Process &a, const Process &b) { return a.pid < b.pid; });
-    return scan;
+    const auto byPid = [](const Process &a, const Process &b) { return a.pid < b.pid; };
+    if (!std::is_sorted(rows.begin(), rows.end(), byPid))
+        std::sort(rows.begin(), rows.end(), byPid);
+    const auto end = std::unique(rows.begin(), rows.end(),
+                                 [](const Process &a, const Process &b) { return a.pid == b.pid; });
+    if (end != rows.end()) {
+        scan.skipped += rows.end() - end;
+        scan.complete = false;
+        rows.erase(end, rows.end());
+    }
+    updateRates(rows.data(), rows.size(), monotonic_ns);
 }
 
 } // namespace embwave

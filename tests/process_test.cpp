@@ -25,7 +25,7 @@ struct Fixture {
         root = path;
     }
     ~Fixture() {
-        for (const char *pid : {"/7", "/42", "/042"}) {
+        for (const char *pid : {"/7", "/42", "/042", "/self"}) {
             unlink((root + pid + "/stat").c_str());
             unlink((root + pid + "/status").c_str());
             unlink((root + pid + "/exe").c_str());
@@ -98,6 +98,32 @@ int main() {
     auto partial = sample.sample(3500000000);
     CHECK(partial.complete && partial.processes.size() == 2);
     CHECK(partial.processes.at(0).pid == 7 && !partial.processes.at(0).uid);
+    CHECK(!partial.processes.at(0).cpu_pct && partial.processes.at(1).cpu_pct == 0.0);
+
+    // Exercise the production cap with a small fixture. A partial table is
+    // usable and an old row must never survive an in-place refresh.
+    embwave::ProcessSampler capped(250, 65536, fs.root, 1);
+    capped.sampleInto(partial, 1);
+    CHECK(!partial.complete && partial.skipped == 1 && partial.processes.size() == 1);
+    capped.sampleInto(partial, 2);
+    CHECK(partial.skipped == 1 && partial.processes.size() == 1);
+    CHECK(partial.processes.at(0).cpu_pct == 0.0);
+
+    // Self-monitoring requires only self/stat, even when other PIDs are present.
+    embwave::ProcessSampler systemOnly(250, 65536, fs.root);
+    CHECK(!systemOnly.sampleSelf(0));
+    CHECK(mkdir((fs.root + "/self").c_str(), 0700) == 0);
+    CHECK(fs.write("/self/stat", row(getpid(), 10)));
+    const auto self = systemOnly.sampleSelf(1);
+    CHECK(self && !self->cpu_pct && self->rss_bytes == 655360 && !self->uid);
+    CHECK(fs.write("/self/stat", row(getpid(), 135)));
+    const auto busy = systemOnly.sampleSelf(500000001);
+    CHECK(busy && busy->cpu_pct == 100.0);
+    CHECK(fs.write("/self/stat", "partial"));
+    CHECK(!systemOnly.sampleSelf(1000000001));
+    CHECK(fs.write("/self/stat", row(getpid(), 145)));
+    const auto recovered = systemOnly.sampleSelf(1500000001);
+    CHECK(recovered && !recovered->cpu_pct);
     CHECK(fs.write("/42/stat", "42 (partial) S 0"));
     CHECK(!sample.sample(4000000000).complete);
     CHECK(fs.write("/42/stat", row(42, 12, 4294967299ULL)));

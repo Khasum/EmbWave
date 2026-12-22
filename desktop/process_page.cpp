@@ -82,7 +82,22 @@ public:
             rows.clear();
             endResetModel();
         }
+        // A stable process table needs neither re-indexing nor per-row
+        // copies. Share the immutable list while identity and order match.
+        if (rows.size() == device.processes.size() &&
+            std::equal(rows.cbegin(), rows.cend(), device.processes.cbegin(),
+                [](const Process &a, const Process &b) {
+                    return a.pid == b.pid && a.started == b.started && a.bootId == b.bootId;
+                })) {
+            if (rows.isEmpty()) sourceIndex.clear();
+            else {
+                rows = device.processes;
+                emit dataChanged(index(0, 0), index(rows.size() - 1, Count - 1));
+            }
+            return;
+        }
         QHash<ProcessKey, int> pending;
+        pending.reserve(device.processes.size());
         for (int i = 0; i < device.processes.size(); ++i) {
             const auto &p = device.processes.at(i);
             pending.insert(p.key(), i);

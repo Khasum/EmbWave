@@ -66,6 +66,7 @@ private:
     QSet<ProcessKey> tracked_;
     Device latest_;
     bool queued_ = false;
+    quint64 coalesced_ = 0;
     SshResult result_{};
     int frames_ = 0;
     bool launched_ = false;

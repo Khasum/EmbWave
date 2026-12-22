@@ -226,5 +226,51 @@ int main(int argc, char **argv) {
     };
     paths.start(secret,pin);
     CHECK(QTest::qWaitFor([&]{return !paths.active() && verified==3;},1500));
+
+    // Deliberately withhold the event loop until all 100 samples arrived.
+    // Only one delivery should survive, with a complete 60-second history.
+    std::atomic<bool> sent{false};
+    Session burst(profile("burst"));
+    burst.transport = [&](const SshConfig &, const SshCallbacks &cb) {
+        embwave::v1::Snapshot f;
+        f.ParseFromString(firstFrame(1).toStdString());
+        for (int i = 1; i <= 100; ++i) {
+            f.set_seq(i);
+            f.set_monotonic_ns((i+1) * 1'000'000'000ULL);
+            if (i > 1) f.set_elapsed_ns(1'000'000'000);
+            if (!cb.frame(QByteArray::fromStdString(f.SerializeAsString()), "aarch64"))
+                return SshResult{SshResult::Fatal, "frame rejected", {}};
+        }
+        sent = true;
+        while (!cb.cancelled()) QThread::msleep(1);
+        return SshResult{SshResult::Stopped, {}, {}};
+    };
+    burst.start({}, pin);
+    QDeadlineTimer timeout(3000);
+    while (!sent && !timeout.hasExpired()) QThread::msleep(1);
+    CHECK(sent && QTest::qWaitFor([&]{ return burst.device().sequence == 100; }, 1000));
+    CHECK(burst.device().coalesced == 99);
+    CHECK(burst.device().processes.front().threadHistory.count(1.) == 61);
+    burst.stop();
+    CHECK(QTest::qWaitFor([&]{ return !burst.active(); }, 1000));
+    burst.transport = [](const SshConfig &, const SshCallbacks &cb) {
+        cb.frame("invalid", "aarch64");
+        return SshResult{SshResult::Retry, "接收失败 · 未确认清理", {}};
+    };
+    burst.start({}, pin);
+    CHECK(QTest::qWaitFor([&]{ return !burst.active(); }, 1000));
+    CHECK(burst.state().contains("未确认清理") && burst.state().contains("Protobuf"));
+    Session timeoutSession(profile("timeout", false));
+    timeoutSession.transport = [&](const SshConfig &, const SshCallbacks &cb) {
+        cb.frame(firstFrame(1), "aarch64");
+        cb.streamLost("接收超时");
+        while (!cb.cancelled()) QThread::msleep(1); // pending cleanup
+        return SshResult{SshResult::Retry, "接收超时", {}};
+    };
+    timeoutSession.start({}, pin);
+    CHECK(QTest::qWaitFor([&]{ return timeoutSession.state().contains("已失联"); }, 1500));
+    CHECK(!timeoutSession.device().online && timeoutSession.active());
+    timeoutSession.stop();
+    CHECK(QTest::qWaitFor([&]{ return !timeoutSession.active(); }, 1000));
     return 0;
 }

@@ -102,6 +102,8 @@ void Session::setInterval(int ms) {
 void Session::queueFrame() {
     QMutexLocker lock(&mutex_);
     latest_ = model_.device();
+    if (queued_) ++coalesced_;
+    latest_.coalesced = coalesced_;
     if (queued_) return;
     queued_ = true;
     QMetaObject::invokeMethod(this, &Session::receiveFrame, Qt::QueuedConnection);
@@ -123,11 +125,22 @@ void Session::attempt() {
     if (thread_ || stopping_) return;
     config_.intervalMs = profile_.intervalMs;
     frames_ = 0;
+    coalesced_ = 0;
     launched_ = false;
     thread_ = QThread::create([this] {
         QString invalid;
         SshCallbacks callbacks;
         callbacks.launching = [this] { launched_ = true; };
+        callbacks.streamLost = [this](const QString &reason) {
+            if (!frames_) return;
+            QMetaObject::invokeMethod(this, [this, reason] {
+                if (!thread_ || stopping_ || !visible_.online) return;
+                // Mark data stale immediately. The worker will append the
+                // history gap exactly once after the bounded SSH teardown.
+                visible_.online = visible_.processesComplete = false;
+                publish("已失联 · " + reason);
+            }, Qt::QueuedConnection);
+        };
         callbacks.cancelled = [] { return QThread::currentThread()->isInterruptionRequested(); };
         callbacks.stage = [this](QString text) {
             QMetaObject::invokeMethod(this, [this, text] {
@@ -175,7 +188,11 @@ void Session::attempt() {
             return true;
         };
         result_ = transport(config_, callbacks);
-        if (!invalid.isEmpty()) result_ = {SshResult::Fatal, invalid, {}};
+        if (!invalid.isEmpty()) {
+            result_.code = SshResult::Fatal;
+            if (!result_.message.isEmpty()) result_.message += " · ";
+            result_.message += invalid;
+        }
         model_.disconnected();
     });
     connect(thread_, &QThread::finished, this, &Session::finished, Qt::QueuedConnection);
@@ -187,7 +204,11 @@ void Session::finished() {
     thread_->wait();
     thread_->deleteLater();
     thread_ = nullptr;
-    visible_ = model_.device();
+    if (frames_) {
+        visible_ = model_.device();
+        visible_.coalesced = coalesced_;
+    }
+    latest_ = {};
     queued_ = false;
     project();
     if (restarting_) {

@@ -1,4 +1,4 @@
-"""Linux black-box check. Usage: python3 collector_live.py /path/to/embwave-collector"""
+"""Linux black-box check. Usage: python3 collector_live.py /path/to/embwave-collector [--timeouts]"""
 import json
 import math
 import os
@@ -183,10 +183,113 @@ def broken_pipe(cmd):
         check(child.poll() is None, "continuous run exited before downstream closed")
         child.stdout.close()
         child.wait(timeout=3)
+        check(child.returncode == 0, "closed output should stop cleanly")
     finally:
         stop(child)
         child.stdout.close()
         child.stdin.close()
+
+
+def system_only(cmd):
+    before = reference()
+    child = sp.Popen(cmd + ["--system-only", "--managed", "--count", "0", "--interval-ms", "500"],
+                     stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL)
+    try:
+        previous = {}
+        for seq in (1, 2):
+            check(select.select([child.stdout], [], [], 5)[0], "system-only timeout")
+            frame = json.loads(child.stdout.readline())
+            check_system(frame, before, reference())
+            check_rates(frame, previous)
+            check(frame["seq"] == seq and frame["processes"] == [] and
+                  frame["processes_complete"] is False and frame["process_count"] == 0 and
+                  frame["thread_count"] == 0 and frame["skipped_processes"] == 0,
+                  "system-only membership must be unknown")
+            stats = frame["collector"]
+            check(stats["supports_paths"] is False and stats["pid"] == child.pid and
+                  stats["rss_bytes"] >= 0 and (stats["cpu_pct"] is None) == (seq == 1),
+                  "system-only collector metrics")
+            if seq == 1:
+                child.stdin.write(b"PING\nPATHS 1:1\n")
+                child.stdin.flush()
+            previous = frame
+        child.stdin.write(b"STOP\n")
+        child.stdin.flush()
+        check(child.wait(timeout=2) == 0, "system-only STOP")
+    finally:
+        stop(child)
+        child.stdin.close()
+        child.stdout.close()
+
+
+def blocked_writer(cmd):
+    # Fill the pipe before exec so even a tiny first snapshot must wait.
+    reader, writer = os.pipe()
+    try:
+        capacity = 0
+        os.set_blocking(writer, False)
+        try:
+            while True:
+                capacity += os.write(writer, b"x" * 4096)
+        except BlockingIOError:
+            pass
+        child = sp.Popen(cmd + ["--managed", "--system-only", "--count", "0", "--interval-ms", "500"],
+                         stdin=sp.PIPE, stdout=writer, stderr=sp.PIPE)
+        return child, os.fdopen(reader, "rb"), capacity
+    except BaseException:
+        os.close(reader)
+        raise
+    finally:
+        os.close(writer)
+
+
+def close_blocked(child, reader):
+    stop(child)
+    child.stdin.close()
+    child.stderr.close()
+    reader.close()
+
+
+def slow_reader(cmd):
+    child, reader, capacity = blocked_writer(cmd)
+    try:
+        time.sleep(1.25)
+        check(reader.read(capacity) == b"x" * capacity, "pipe prefix")
+        first = json.loads(reader.readline())
+        second = json.loads(reader.readline())
+        check(first["seq"] == 1 and second["seq"] == 2, "no duplicate or queued frames")
+        check(second["collector"]["skipped_intervals"] >= 1 and
+              second["collector"]["dropped_snapshots"] == 0 and second["elapsed_ns"] >= 1e9,
+              "missed intervals after backpressure")
+        check_rates(second, first)
+        child.stdin.write(b"STOP\n")
+        child.stdin.flush()
+        check(child.wait(timeout=2) == 0, "recovered writer STOP")
+    finally:
+        close_blocked(child, reader)
+
+
+def timeouts(cmd):
+    start = time.monotonic()
+    writers = []
+    try:
+        for _ in range(2):
+            writers.append(blocked_writer(cmd))
+        heartbeat, output = (item[0] for item in writers)
+        # Both outputs remain completely blocked. Renew only the second lease.
+        time.sleep(5)
+        output.stdin.write(b"PING\n")
+        output.stdin.flush()
+        time.sleep(8)
+        check(heartbeat.poll() is None and output.poll() is None, "premature timeout")
+        for child, error in ((heartbeat, b"heartbeat timeout"), (output, b"output timeout")):
+            check(child.wait(timeout=max(0, start + 19 - time.monotonic())) == 1,
+                  "blocked collector exit status")
+            check(error in child.stderr.read(), "incorrect blocked collector diagnosis")
+        print("PASS: blocked heartbeat and output deadlines in {:.2f}s".format(time.monotonic() - start))
+    finally:
+        for child, reader, _ in writers:
+            close_blocked(child, reader)
 
 
 def managed_session(cmd):
@@ -258,14 +361,19 @@ def managed_paths(cmd):
 
 
 def main():
+    if sys.argv[2:] == ["--timeouts"]:
+        timeouts([sys.argv[1], "--format", "protobuf"])
+        return
     cmd = [sys.argv[1], "--format", "jsonl"]
     count, seen = snapshots(cmd)
     broken_pipe(cmd)
+    system_only(cmd)
+    slow_reader(cmd)
     managed_session(cmd)
     managed_paths(cmd)
     invalid = sp.run(cmd + ["--count", "invalid"], timeout=3, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     check(invalid.returncode > 0, "invalid argument must be rejected")
-    print("PASS: 3 snapshots, {} visible processes, sleep {}, managed paths, pipe and arguments".format(
+    print("PASS: 3 snapshots, {} visible processes, sleep {}, system-only, paths, backpressure and CLI".format(
         count, "verified" if seen else "not visible"))
 
 

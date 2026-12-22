@@ -13,13 +13,15 @@ namespace live_test {
 // SSH client. No host routes, adapters or remote processes are manipulated.
 class Relay final : public QTcpServer {
     QList<QTcpSocket *> sockets_;
-    static void pump(QTcpSocket *from, QTcpSocket *to) {
-        if (to->state() == QAbstractSocket::ConnectedState && from->bytesAvailable())
-            to->write(from->readAll());
+    void pump(QTcpSocket *from, QTcpSocket *to) {
+        if (stalled || to->state() != QAbstractSocket::ConnectedState || !from->bytesAvailable()) return;
+        const auto n = to->write(from->readAll());
+        if (n > 0) bytes += n;
     }
     void forward(QTcpSocket *from, QTcpSocket *to) {
-        connect(from, &QTcpSocket::readyRead, this, [=] { pump(from, to); });
-        connect(from, &QTcpSocket::disconnected, this, [=] {
+        from->setReadBufferSize(256 * 1024);
+        connect(from, &QTcpSocket::readyRead, this, [this, from, to] { pump(from, to); });
+        connect(from, &QTcpSocket::disconnected, this, [this, from, to] {
             pump(from, to);
             to->disconnectFromHost();
         });
@@ -29,6 +31,8 @@ class Relay final : public QTcpServer {
     }
 public:
     int accepted = 0;
+    qint64 bytes = 0; // SSH, both directions, excluding IP/TCP headers
+    bool stalled = false; // release via cut(), never forward stale bytes
     explicit Relay(const QString &host, quint16 port = 22) {
         connect(this, &QTcpServer::newConnection, this, [this, host, port] {
             while (auto *client = nextPendingConnection()) {
@@ -39,13 +43,18 @@ public:
                 forward(client, remote);
                 forward(remote, client);
                 // SSH may write its banner before the upstream connection completes.
-                connect(remote, &QTcpSocket::connected, this, [=] { pump(client, remote); });
+                connect(remote, &QTcpSocket::connected, this, [this, client, remote] { pump(client, remote); });
                 remote->connectToHost(host, port);
             }
         });
     }
     void cut() {
-        for (auto *socket : std::as_const(sockets_)) socket->abort();
+        for (auto *socket : std::as_const(sockets_)) {
+            socket->abort();
+            socket->deleteLater();
+        }
+        sockets_.clear();
+        stalled = false;
     }
     bool idle() const {
         for (auto *socket : sockets_)

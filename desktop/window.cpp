@@ -169,6 +169,7 @@ struct Window::Impl : QObject {
     QComboBox *period=new QComboBox;
     QPushButton *logButton=new QPushButton("连接记录  ›");
     QDialog *logDialog=nullptr;
+    QLabel *health=nullptr;
     QPlainTextEdit *log=nullptr;
     QAction *disconnectAll=nullptr;
 
@@ -656,8 +657,17 @@ struct Window::Impl : QObject {
         if(!live) return;
         if(!logDialog) {
             logDialog=new QDialog(window);
-            logDialog->resize(550,380);
+            logDialog->resize(610,430);
             auto *layout=new QVBoxLayout(logDialog);
+            health=new QLabel;
+            health->setObjectName("collectorHealth");
+            health->setTextFormat(Qt::PlainText);
+            health->setWordWrap(true);
+            health->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            health->setToolTip("CPU 按单核计算，大小为当前快照的 Protobuf 载荷。\n"
+                               "跳过和丢弃由采集器报告。界面合并仅跳过中间画面，后台保留历史。\n"
+                               "累计值从本次采集器启动开始统计。暂停显示时此处仍更新。");
+            layout->addWidget(health);
             log=new QPlainTextEdit;
             log->setReadOnly(true);
             layout->addWidget(log);
@@ -672,6 +682,18 @@ struct Window::Impl : QObject {
     void updateLog() {
         const auto *s=sessions.at(current);
         logDialog->setWindowTitle("连接记录 · "+s->profile().label());
+        const auto &d=s->device();
+        const auto metric=[](double value,const QString &unit) {
+            return std::isfinite(value) ? QString::number(value,'f',2)+unit : QStringLiteral("—");
+        };
+        health->setText(!d.sequence ? QStringLiteral("等待首份有效快照") :
+            QString("%1  %2   ·   PID %3   ·   CPU %4   ·   RSS %5\n"
+                    "采样 %6   ·   快照 %7   ·   本帧跳过进程 %8\n"
+                    "会话累计    跳过周期 %9    丢弃快照 %10    界面合并 %11")
+            .arg(d.online ? "实时" : "最后收到",d.lastSample.toString("HH:mm:ss"))
+            .arg(d.collectorPid).arg(metric(d.collectorCpu,"%"),metric(d.collectorMiB," MiB"),
+                                     metric(d.sampleMs," ms"),metric(d.payloadBytes/1024.," KiB"))
+            .arg(d.skippedProcesses).arg(d.skippedIntervals).arg(d.droppedSnapshots).arg(d.coalesced));
         const auto text=s->diagnostics().join('\n');
         if(log->toPlainText()!=text) log->setPlainText(text);
         log->setPlaceholderText("尚未连接");

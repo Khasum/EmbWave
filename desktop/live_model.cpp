@@ -348,6 +348,12 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
     d.supportsPaths = self.supports_paths();
     d.sequence = f.seq();
     d.sampleMs = self.sample_us() / 1000.;
+    d.collectorCpu = self.has_cpu_pct() ? self.cpu_pct() : gap;
+    d.collectorMiB = self.has_rss_bytes() ? self.rss_bytes() / 1048576. : gap;
+    d.skippedIntervals = self.skipped_intervals();
+    d.droppedSnapshots = self.dropped_snapshots();
+    d.skippedProcesses = f.skipped_processes();
+    d.payloadBytes = payload.size();
     d.uptime = "—";
     if (f.has_uptime_sec()) {
         const qint64 t = qint64(f.uptime_sec());
@@ -408,20 +414,19 @@ void LiveModel::updateProcesses(const wire::Snapshot &f, int steps) {
     previous.swap(d.processes);
     QHash<ProcessKey, int> old;
     old.reserve(previous.size());
-    for (int i = 0; i < previous.size(); ++i) {
-        // The first scan after reconnect may be incomplete. Invalidate the
-        // executable hint even for instances missing from that first scan.
-        if (f.seq() == 1 && !previous.at(i).exited) previous[i].path.clear();
+    // The GUI may still hold this entire QList. Do not detach and copy it
+    // just to move individual rows out of the detached copy.
+    for (int i = 0; i < previous.size(); ++i)
         old.insert(previous.at(i).key(), i);
-    }
-    d.processes.reserve(f.processes_size());
+    d.processes.reserve(std::max(qsizetype(f.processes_size()), previous.size()));
     for (const auto &row : f.processes()) {
         const ProcessKey id{boot, int(row.pid()), qint64(row.start_ticks())};
         Process p;
         const auto found = old.constFind(id);
         const bool seen = found != old.cend() && !previous.at(found.value()).exited;
         if (seen) {
-            p = std::move(previous[found.value()]);
+            p = previous.at(found.value());
+            if (f.seq() == 1) p.path.clear();
         } else {
             p.bootId = boot;
             p.pid = id.pid;
@@ -460,9 +465,13 @@ void LiveModel::updateProcesses(const wire::Snapshot &f, int steps) {
     int reserved = std::min(int(tracked_.size()), 32);
     int remainingRows = 4096 - reserved;
     qsizetype remainingPoints = 2'000'000 - reserved * 1201; // about 46 MiB for three series
-    for (auto &p : previous) {
-        const auto id = p.key();
+    for (const auto &prior : std::as_const(previous)) {
+        if (old.isEmpty()) break;
+        const auto id = prior.key();
         if (!old.contains(id)) continue;
+        auto p = prior;
+        // The first scan after reconnect may be incomplete.
+        if (f.seq() == 1 && !p.exited) p.path.clear();
         if (!p.exited && d.processesComplete) {
             if (!haveProcessBaseline_) {
                 absentSince_.remove(id);

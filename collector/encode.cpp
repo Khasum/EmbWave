@@ -1,5 +1,6 @@
 #include "sampler.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -100,6 +101,8 @@ class Message {
     }
     void scalar(unsigned tag, const std::string& text) {
         if (json_) appendText(data_, text, true);
+        else if (std::all_of(text.begin(), text.end(), [](unsigned char c) { return c < 128; }))
+            bytes(tag, text);
         else {
             std::string clean;
             appendText(clean, text, false);
@@ -107,10 +110,12 @@ class Message {
         }
     }
     template<class Fn>
-    void nested(unsigned tag, Fn write) {
-        Message inner(json_);
+    void nested(unsigned tag, Message& inner, Fn write) {
+        inner.data_.clear();
+        if (json_) inner.data_ += '{';
         write(inner);
-        bytes(tag, inner.finish());
+        if (json_) inner.data_ += '}';
+        bytes(tag, inner.data_);
     }
     template<class Range, class Fn>
     void list(const char* name, const Range& values, Fn write) {
@@ -125,7 +130,8 @@ class Message {
         if (json_) data_ += ']';
     }
 public:
-    explicit Message(bool json) : json_(json) {
+    explicit Message(bool json, size_t reserve = 0) : json_(json) {
+        if (reserve) data_.reserve(reserve);
         if (json_) data_ += '{';
     }
     template<class T>
@@ -152,12 +158,15 @@ public:
     template<class Fn>
     void object(unsigned tag, const char* name, Fn write) {
         key(name);
-        nested(tag, write);
+        Message inner(json_);
+        nested(tag, inner, write);
     }
     template<class Range, class Fn>
     void rows(unsigned tag, const char* name, const Range& values, Fn write) {
+        // Preserve the scratch buffer across all rows of this repeated field.
+        Message row(json_);
         list(name, values, [&](const auto& v) {
-            nested(tag, [&](Message& child) { write(child, v); });
+            nested(tag, row, [&](Message& child) { write(child, v); });
         });
     }
     std::string finish() {
@@ -178,7 +187,9 @@ void counters(Message& out, const NetCounters& c) {
 } // namespace
 
 std::string encode(const Snapshot& s, Format format) {
-    Message out(format == Format::JsonLines);
+    const bool json = format == Format::JsonLines;
+    const auto rows = std::min(s.tasks.processes.size(), ProcessSampler::max_processes);
+    Message out(json, 4096 + rows * (json ? 240 : 64));
     out.field(1, "schema_version", 1);
     out.field(2, "session_id", s.session_id);
     out.field(3, "seq", s.seq);

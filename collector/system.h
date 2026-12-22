@@ -50,7 +50,10 @@ struct SystemSample {
 
 class SystemSampler {
 public:
-    SystemSampler() = default;
+    SystemSampler();
+    ~SystemSampler();
+    SystemSampler(const SystemSampler&) = delete;
+    SystemSampler& operator=(const SystemSampler&) = delete;
     // Alternate roots allow tests to replay procfs/sysfs snapshots.
     SystemSampler(std::string proc_root, std::string sys_root);
     SystemSample sample(uint64_t monotonic_ns);
@@ -60,6 +63,9 @@ private:
     std::vector<CpuSample> last_cpus_;
     std::vector<NetSample> last_interfaces_;
     std::optional<uint64_t> last_ns_;
+    int address_events_ = -1;
+    std::optional<uint64_t> addresses_ns_;
+    void addresses(SystemSample& out, uint64_t now);
 };
 
 } // namespace embwave

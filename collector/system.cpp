@@ -3,9 +3,13 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
+#include <linux/rtnetlink.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <charconv>
+#include <cerrno>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -118,9 +122,9 @@ MemorySample readMemory(const std::string& path) {
     return memory;
 }
 
-void addAddresses(std::vector<NetSample>& interfaces) {
+bool addAddresses(std::vector<NetSample>& interfaces) {
     ifaddrs* list = nullptr;
-    if (getifaddrs(&list) != 0) return;
+    if (getifaddrs(&list) != 0) return false;
     std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> cleanup(list, freeifaddrs);
     for (auto* it = list; it; it = it->ifa_next) {
         if (!it->ifa_addr || !it->ifa_name) continue;
@@ -140,6 +144,7 @@ void addAddresses(std::vector<NetSample>& interfaces) {
             }
         }
     }
+    return true;
 }
 
 void netRate(NetCounters& now, const NetCounters& old, double elapsed) {
@@ -198,8 +203,52 @@ bool nonnegative(double value) {
 
 } // namespace
 
+SystemSampler::SystemSampler() : SystemSampler("/proc", "/sys") {}
+
 SystemSampler::SystemSampler(std::string proc_root, std::string sys_root)
-    : proc_(std::move(proc_root)), sys_(std::move(sys_root)) {}
+    : proc_(std::move(proc_root)), sys_(std::move(sys_root)) {
+    if (proc_ != "/proc" || sys_ != "/sys") return;
+    // getifaddrs opens a netlink socket per call. Subscribe once so an
+    // unchanged interface table need not be enumerated on every sample.
+    const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+    if (fd < 0) return;
+    sockaddr_nl nl{};
+    nl.nl_family = AF_NETLINK;
+    nl.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR;
+    if (bind(fd, reinterpret_cast<const sockaddr*>(&nl), sizeof(nl)) == 0)
+        address_events_ = fd;
+    else
+        close(fd);
+}
+
+SystemSampler::~SystemSampler() {
+    if (address_events_ >= 0) close(address_events_);
+}
+
+void SystemSampler::addresses(SystemSample& out, uint64_t now) {
+    // A restricted container can deny subscriptions. Preserve polling there.
+    bool refresh = address_events_ < 0 || !addresses_ns_ || now <= *addresses_ns_ ||
+        now - *addresses_ns_ >= 30'000'000'000ULL || !out.network_complete;
+    // We only need an invalidation signal, not the contents. Limit work even
+    // under a link-event storm. ENOBUFS and other errors force a full refresh.
+    for (int i = 0; address_events_ >= 0 && i < 64; ++i) {
+        char byte;
+        const auto n = recv(address_events_, &byte, 1, MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        refresh = true;
+        if (n <= 0) break;
+    }
+    if (!refresh && std::equal(out.interfaces.begin(), out.interfaces.end(),
+            last_interfaces_.begin(), last_interfaces_.end(), [](const auto& a, const auto& b) {
+                return a.name == b.name && a.ifindex == b.ifindex && a.operstate == b.operstate;
+            })) {
+        for (size_t i = 0; i < out.interfaces.size(); ++i)
+            out.interfaces[i].addresses = std::move(last_interfaces_[i].addresses);
+        return;
+    }
+    addresses_ns_.reset();
+    if (addAddresses(out.interfaces) && out.network_complete) addresses_ns_ = now;
+}
 
 SystemSample SystemSampler::sample(uint64_t monotonic_ns) {
     SystemSample out;
@@ -211,11 +260,11 @@ SystemSample SystemSampler::sample(uint64_t monotonic_ns) {
 
     readCpus(proc_ + "/stat", last_cpus_, out);
     readNetwork(proc_ + "/net/dev", sys_, last_interfaces_, elapsed, out);
+    if (proc_ == "/proc" && sys_ == "/sys") addresses(out, monotonic_ns);
     last_ns_ = monotonic_ns;
     last_cpus_ = out.cpus;
     last_interfaces_ = out.interfaces;
 
-    if (proc_ == "/proc" && sys_ == "/sys") addAddresses(out.interfaces);
     out.memory = readMemory(proc_ + "/meminfo");
 
     std::ifstream uptime(proc_ + "/uptime");

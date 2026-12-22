@@ -34,9 +34,11 @@ void handleSignals() {
 
 constexpr char help[] =
     "Usage: embwave-collector [--format jsonl|protobuf] [--count N] [--interval-ms N]\n"
+    "                         [--managed] [--system-only]\n"
     "  Default: one JSON line. --count 0 runs until stopped or output closes.\n"
     "  Interval: 500..5000 ms (default 1000). The first sample establishes baselines.\n"
     "  --managed: exit on stdin EOF, STOP, or 15 s without a PING line.\n"
+    "  --system-only: skip process enumeration and paths, retain collector statistics.\n"
     "  PATHS [PID:START_TICKS ...] replaces the managed path list (up to 16 entries).\n"
     "  Protobuf: uint32 big-endian length + embwave.v1.Snapshot, max 16 MiB.\n";
 
@@ -132,6 +134,9 @@ public:
     bool send(std::string_view frame, Control& control) const {
         const auto deadline = monotonicNs() + 15000000000ULL;
         while (!frame.empty() && !stopping) {
+            // A trickling reader can repeatedly wake poll and make partial
+            // progress. The time budget is for the whole frame.
+            if (monotonicNs() >= deadline) throw std::runtime_error("output timeout after 15s");
             const auto n = write(STDOUT_FILENO, frame.data(), frame.size());
             if (n > 0) {
                 frame.remove_prefix(static_cast<size_t>(n));
@@ -140,8 +145,6 @@ public:
             if (n < 0 && errno == EPIPE) return false;
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                const auto now = monotonicNs();
-                if (now >= deadline) throw std::runtime_error("output timeout after 15s");
                 if (!control.waitUntil(deadline, true)) return false;
                 continue;
             }
@@ -154,10 +157,11 @@ public:
 int run(int argc, char** argv) {
     uint32_t interval_ms = 1000, count = 1;
     Format format = Format::JsonLines;
-    bool managed = false;
+    bool managed = false, system_only = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--managed") { managed = true; continue; }
+        if (arg == "--system-only") { system_only = true; continue; }
         if (arg == "--help" || arg == "-h") { std::fputs(help, stdout); return 0; }
         if (arg == "--version") { std::puts("embwave-collector " EMBWAVE_VERSION); return 0; }
         if (++i >= argc) throw std::invalid_argument("unknown option or missing value");
@@ -176,7 +180,7 @@ int run(int argc, char** argv) {
     handleSignals();
     Control control(managed);
     Output output;
-    Sampler sampler(interval_ms, managed);
+    Sampler sampler(interval_ms, managed, system_only);
     const uint64_t period = interval_ms * 1000000ULL;
     uint64_t next = monotonicNs(), skipped = 0;
     for (uint64_t i = 0; !stopping && (!count || i < count); ++i) {

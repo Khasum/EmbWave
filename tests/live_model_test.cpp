@@ -88,6 +88,8 @@ Frame frame(int seq, int t, const char *session = "A", const char *boot = "boot1
     self->set_pid(42);
     self->set_version("0.1.0");
     self->set_sample_us(1750);
+    self->set_skipped_intervals(4);
+    self->set_dropped_snapshots(2);
     self->set_rss_bytes(1 << 22);
     if (seq > 1) self->set_cpu_pct(1);
     f.set_processes_complete(true);
@@ -146,6 +148,8 @@ int main() {
     CHECK(d.events.isEmpty() && !d.processes.at(1).fresh && d.processes.at(1).runtimeSeconds == 75);
     CHECK(d.interfaceName == "eth1" && d.ip == "192.0.2.2" && std::isnan(d.tx));
     CHECK(d.memoryGB == 3.5 && d.totalGB == 8 && d.sampleMs == 1.75);
+    CHECK(d.collectorMiB == 4 && std::isnan(d.collectorCpu) && d.payloadBytes > 0);
+    CHECK(d.skippedIntervals == 4 && d.droppedSnapshots == 2);
     CHECK(d.availableGB == 4.5 && d.cachedGB == 1.25 && std::isnan(d.swapTotalGB));
     CHECK(d.volumes.size() == 2 && d.volumes[0].usedGB == 3.25 && std::isnan(d.volumes[1].totalGB));
     CHECK(d.volumes[0].type == "ext4" && d.volumes[0].availableGB == 12 && d.volumes[0].usedPct == 20.3125);

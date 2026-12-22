@@ -25,10 +25,22 @@ if(BUILD_TESTING)
         target_link_libraries(${module}_test PRIVATE embwave_sampling)
         add_test(NAME collector_${module} COMMAND ${module}_test)
     endforeach()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_executable(address_test ../tests/address_test.cpp)
+        target_link_libraries(address_test PRIVATE embwave_sampling)
+        target_link_options(address_test PRIVATE
+            -Wl,--wrap=socket,--wrap=bind,--wrap=getifaddrs,--wrap=freeifaddrs)
+        add_test(NAME collector_address COMMAND address_test)
+        set_tests_properties(collector_address PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME collector_live COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/../tests/collector_live.py" $<TARGET_FILE:embwave-collector>)
         set_tests_properties(collector_live PROPERTIES TIMEOUT 20)
+        add_test(NAME collector_timeout COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/collector_live.py" $<TARGET_FILE:embwave-collector>
+                 --timeouts)
+        set_tests_properties(collector_timeout PROPERTIES TIMEOUT 25)
     endif()
 endif()

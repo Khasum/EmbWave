@@ -73,12 +73,17 @@ struct Process {
             const int keep = std::min(int(history.size()), points - steps);
             if (keep <= 0) {
                 history.fill(missingReading, points);
-            } else if (history.size() == points) {
+            } else if (history.size() == points && history.isDetached()) {
                 std::move(history.begin() + steps, history.end(), history.begin());
                 std::fill(history.end() - steps, history.end(), missingReading);
             } else {
-                QVector<double> resized(points, missingReading);
-                std::copy(history.cend() - keep, history.cend(), resized.end() - steps - keep);
+                // Published snapshots still own the original buffer. Copy
+                // only the surviving range instead of detaching then shifting.
+                QVector<double> resized;
+                resized.reserve(points);
+                resized.resize(points - keep - steps, missingReading);
+                resized.append(history.cend() - keep, history.cend());
+                resized.resize(points, missingReading);
                 history.swap(resized);
             }
             if (valid) history.last() = value;
@@ -148,6 +153,10 @@ struct Device {
     int collectorPid = 0, intervalMs = 1000;
     quint64 sequence = 0;
     double sampleMs = 0;
+    double collectorCpu = missingReading, collectorMiB = missingReading;
+    quint64 skippedIntervals = 0, droppedSnapshots = 0, skippedProcesses = 0;
+    quint64 coalesced = 0; // GUI notifications superseded in this session
+    qsizetype payloadBytes = 0;
     QList<Volume> volumes;
     QStringList interfaces; // current names only; networks may retain a missing interface's history
     QHash<QString, NetworkInterface> networks;

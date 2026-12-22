@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <type_traits>
+#include <utility>
 
 namespace monitor {
 namespace {
@@ -40,30 +41,38 @@ struct SshLibrary {
 
 // Establish cleanup before uploading over SFTP. The shell owns this unique
 // directory until the foreground collector (or pre-launch timeout) exits.
-QByteArray launchCommand(const QByteArray& directory, int intervalMs) {
+// Anchor file operations to its working directory, and refuse to clean a
+// replacement directory or recurse into unexpected files.
+QByteArray launchCommand(const QByteArray& directory, int intervalMs, bool systemOnly) {
     if (!validInterval(intervalMs))
         fail(SshResult::Fatal, "采样周期须为 500 ms、1 s、2 s 或 5 s");
     auto body = QByteArrayLiteral(R"SH(
 umask 077
 export LC_ALL=C
 d="%1"
-f="$d/embwave-collector"
+f=./embwave-collector
 os=$(uname -s) && arch=$(uname -m) || exit 71
 bits=$(getconf LONG_BIT 2>/dev/null || echo unknown)
 [ "$os" = Linux ] && [ "$bits" != 32 ] || exit 72
 [ -r /proc/stat ] && [ -r /proc/meminfo ] || exit 73
+command -v rm >/dev/null && command -v rmdir >/dev/null || exit 81
+command -v timeout >/dev/null && command -v head >/dev/null || exit 75
+command -v sha256sum >/dev/null || exit 76
 mkdir -m 700 -- "$d" || exit 74
-trap 'rm -f -- "$f" && rmdir -- "$d" || exit 79' EXIT
+cd -P "$d" || exit 79
+trap '[ "$d" -ef . ] && [ ! -L "$f" ] && rm -f -- "$f" && rmdir -- "$d" || exit 79' EXIT
 trap 'exit 130' HUP INT TERM
 printf 'EMBWAVE-M3 %s\n' "$arch"
 start=$(timeout 45 head -n 1) || exit 75
 [ "$start" != STOP ] || exit 0
+[ "$d" -ef . ] && [ -f "$f" ] && [ ! -L "$f" ] || exit 80
 hash=$(sha256sum < "$f") || exit 76
 set -- $hash
 [ "$start" = "START $1" ] || exit 77
 chmod 700 -- "$f" || exit 78
-"$f" --format protobuf --interval-ms %2 --count 0 --managed
+"$f" --format protobuf --interval-ms %2 --count 0 --managed%3
 )SH");
+    body.replace("%3", systemOnly ? " --system-only" : "");
     body.replace("%2", QByteArray::number(intervalMs));
     body.replace("%1", directory);
     body.replace("'", "'\\''");
@@ -79,6 +88,90 @@ QByteArray deploymentPath(QString base) {
     while (base.endsWith('/')) base.chop(1);
     return base.toUtf8() + "/embwave-" + QUuid::createUuid().toByteArray(QUuid::Id128);
 }
+
+} // namespace
+
+namespace ssh_detail {
+
+Deployment deployment(const SshConfig& config) {
+    const auto directory = deploymentPath(config.remoteDir);
+    return {directory, launchCommand(directory, config.intervalMs, config.systemOnly)};
+}
+
+SshResult sftpFailure(unsigned long status, const QString& fallback) {
+    auto code = SshResult::Fatal;
+    QString reason;
+    switch (status) {
+    case LIBSSH2_FX_NO_CONNECTION: case LIBSSH2_FX_CONNECTION_LOST:
+        code = SshResult::Retry;
+        reason = "SFTP 连接中断，请检查网络和设备状态";
+        break;
+    case LIBSSH2_FX_NO_SPACE_ON_FILESYSTEM: case LIBSSH2_FX_QUOTA_EXCEEDED:
+        reason = "临时目录空间不足或配额已满，请释放空间或更换目录";
+        break;
+    case LIBSSH2_FX_PERMISSION_DENIED: case LIBSSH2_FX_WRITE_PROTECT:
+        reason = "SFTP 无写入权限，请选择可写的临时目录";
+        break;
+    case LIBSSH2_FX_NO_SUCH_FILE: case LIBSSH2_FX_NO_SUCH_PATH:
+        reason = "SFTP 找不到临时目录，请检查 SFTP 与 SSH 的路径映射";
+        break;
+    case LIBSSH2_FX_OP_UNSUPPORTED:
+        reason = "服务器不支持该 SFTP 操作，请检查 SSH 子系统配置";
+        break;
+    default:
+        // OpenSSH SFTP v3 may return only FX_FAILURE for a full disk.
+        reason = fallback;
+    }
+    return {code, reason + QString(" (SFTP %1)").arg(status), {}};
+}
+
+SshResult remoteFailure(int status, QByteArrayView diagnostics, bool partialFrame) {
+    QString reason;
+    switch (status) {
+    case 71: reason = "设备缺少 uname，无法识别架构"; break;
+    case 72: reason = "当前采集器仅支持 64 位 Linux"; break;
+    case 73: reason = "请检查设备的 /proc/stat 和 /proc/meminfo 读取权限"; break;
+    case 74: reason = "创建临时目录失败，请检查路径、写权限和剩余空间"; break;
+    case 75: reason = "等待上传超时或失败，请检查网络以及设备上的 timeout 和 head"; break;
+    case 76: reason = "无法校验上传文件，请检查设备的 sha256sum"; break;
+    case 77: reason = "采集器 SHA-256 校验不匹配，请检查文件后重新部署"; break;
+    case 78: case 126: reason = "采集器无法执行，请检查临时目录权限或 noexec 限制"; break;
+    case 79: reason = "未确认远端清理，请检查临时目录权限和残留文件"; break;
+    case 80: reason = "临时目录或采集器文件异常，请检查部署路径"; break;
+    case 81: reason = "缺少清理命令 rm 或 rmdir，请检查设备环境"; break;
+    case 2: reason = "采集器不支持当前启动参数，请更新程序"; break;
+    default:
+        if (diagnostics.contains("GLIBC") || diagnostics.contains("shared libraries"))
+            reason = "运行库不兼容，请检查系统加载器、glibc 和 libstdc++ 版本";
+        else if (status == 127)
+            reason = "采集器无法启动，请检查系统加载器、libstdc++ 和 glibc 版本";
+        else if (diagnostics.contains("heartbeat timeout"))
+            return {SshResult::Retry, "采集器心跳超时，请检查网络或主机休眠状态", {}};
+        else if (diagnostics.contains("output timeout"))
+            return {SshResult::Retry, "采集器输出超时，请检查网络或降低采样频率", {}};
+        else {
+            const auto detail = partialFrame ? "采集帧传输中断" : "远端采集器退出";
+            const auto message = QString("%1（退出码 %2），请检查网络和采集器状态").arg(detail).arg(status);
+            return {SshResult::Retry, message, {}};
+        }
+    }
+    return {SshResult::Fatal, reason, {}};
+}
+
+QByteArray takeFrame(QByteArray& input) {
+    if (input.size() < 4) return {};
+    const auto size = qFromBigEndian<quint32>(input.constData());
+    if (!size || size > maxPayload)
+        fail(SshResult::Fatal, "无效的采集帧长度，请检查启动脚本或协议版本");
+    if (input.size() < 4 + size) return {};
+    auto payload = input.mid(4, size);
+    input.remove(0, 4 + size);
+    return payload;
+}
+
+} // namespace ssh_detail
+
+namespace {
 
 bool transient(int code) {
     switch (code) {
@@ -103,7 +196,7 @@ class Attempt {
     LIBSSH2_SFTP* sftp_ = nullptr;
     LIBSSH2_SFTP_HANDLE* file_ = nullptr;
     bool running_ = false, closing_ = false;
-    QString stage_;
+    QString stage_ = "检查连接配置";
     QDeadlineTimer deadline_;
     QByteArray diagnostics_;
 
@@ -112,7 +205,7 @@ class Attempt {
     }
     void check() const {
         if (!closing_ && cancelled()) fail(SshResult::Stopped, "已断开");
-        if (deadline_.hasExpired()) fail(SshResult::Retry, stage_ + "超时");
+        if (deadline_.hasExpired()) fail(SshResult::Retry, "超时，请检查网络和设备负载");
     }
     void stage(const QString& name, int ms) {
         stage_ = name;
@@ -167,14 +260,14 @@ class Attempt {
         const int rc = ::select(0, &readers, &writers, &errors, &delay);
         if (rc < 0 && WSAGetLastError() == WSAEINTR) return;
         if (rc < 0 || FD_ISSET(handle, &errors))
-            fail(SshResult::Retry, stage_ + QString("时 SSH 通道中断 (Winsock %1)").arg(WSAGetLastError()));
+            fail(SshResult::Retry, "SSH 通道中断，请检查网络和设备状态");
 #else
         pollfd item{fd(), events, 0};
         const int rc = ::poll(&item, 1, ms);
         if (rc < 0 && errno == EINTR) return;
         if (rc < 0 || (item.revents & (POLLNVAL | POLLERR)) ||
             ((item.revents & POLLHUP) && !(item.revents & POLLIN)))
-            fail(SshResult::Retry, stage_ + "时 SSH 通道中断");
+            fail(SshResult::Retry, "SSH 通道中断，请检查网络和设备状态");
 #endif
     }
 
@@ -193,9 +286,13 @@ class Attempt {
                 if (value >= 0) return value;
                 code = static_cast<int>(value);
             }
-            if (code != LIBSSH2_ERROR_EAGAIN)
-                fail(transient(code) ? SshResult::Retry : otherwise,
-                     QStringLiteral("%1 (SSH %2)").arg(QString::fromUtf8(error)).arg(code));
+            if (code != LIBSSH2_ERROR_EAGAIN) {
+                if (code == LIBSSH2_ERROR_SFTP_PROTOCOL && sftp_)
+                    throw ssh_detail::sftpFailure(libssh2_sftp_last_error(sftp_), QString::fromUtf8(error));
+                if (transient(code))
+                    fail(SshResult::Retry, QString("SSH 通道中断，请检查网络和设备状态 (SSH %1)").arg(code));
+                fail(otherwise, QStringLiteral("%1 (SSH %2)").arg(QString::fromUtf8(error)).arg(code));
+            }
             waitSocket();
         }
     }
@@ -263,39 +360,35 @@ class Attempt {
         if (err > 0 && diagnostics_.size() < 8192)
             diagnostics_.append(buffer, std::min<qsizetype>(err, 8192 - diagnostics_.size()));
         if ((n < 0 && n != LIBSSH2_ERROR_EAGAIN) || (err < 0 && err != LIBSSH2_ERROR_EAGAIN))
-            fail(SshResult::Retry, "SSH 读取中断");
+            fail(SshResult::Retry, "SSH 读取中断，请检查网络和设备状态");
         if (n > 0 || err > 0) return true;
         if (libssh2_channel_eof(channel_)) return false;
         waitSocket();
         return true;
     }
 
-    [[noreturn]] void remoteExit() {
-        running_ = false;
+    int closeChannel() {
         request([&] { return libssh2_channel_close(channel_); }, "远端通道关闭", SshResult::Retry);
+        // EOF only ends the data stream. The shell's exit status (including
+        // any cleanup failure) can follow it in a later SSH packet.
+        request([&] { return libssh2_channel_wait_closed(channel_); }, "等待远端退出失败", SshResult::Retry);
         const int code = libssh2_channel_get_exit_status(channel_);
-        switch (code) {
-        case 71: fail(SshResult::Fatal, "设备缺少 uname，无法识别架构");
-        case 72: fail(SshResult::Fatal, "当前采集器仅支持 64 位 Linux");
-        case 73: fail(SshResult::Fatal, "无法读取设备的 /proc/stat 或 /proc/meminfo");
-        case 74: fail(SshResult::Fatal, "创建临时目录失败，请检查路径、写权限和剩余空间");
-        case 75: fail(SshResult::Fatal, "等待采集器上传失败，请检查设备上的 timeout 和 head");
-        case 76: fail(SshResult::Fatal, "无法校验上传文件，请检查设备的 sha256sum");
-        case 77: fail(SshResult::Fatal, "采集器 SHA-256 校验不匹配，已禁止启动");
-        case 78: case 126: fail(SshResult::Fatal, "采集器无法执行，请检查临时目录权限或 noexec 限制");
-        case 79: fail(SshResult::Fatal, "远端临时文件清理失败，请检查目录权限");
-        case 127: fail(SshResult::Fatal, "采集器无法启动，请检查系统加载器、libstdc++ 和 glibc 版本");
-        case 2: fail(SshResult::Fatal, "采集器不支持当前启动参数，请更新程序");
-        }
-        if (diagnostics_.contains("GLIBC") || diagnostics_.contains("shared libraries"))
-            fail(SshResult::Fatal, "采集器运行库不兼容，请检查 glibc 和 libstdc++ 版本");
-        fail(SshResult::Retry, QString("远端采集器退出（退出码 %1）").arg(code));
+        request([&] {
+            const int rc = libssh2_channel_free(channel_);
+            if (rc != LIBSSH2_ERROR_EAGAIN) channel_ = nullptr;
+            return rc;
+        }, "释放执行通道失败", SshResult::Retry);
+        running_ = false;
+        return code;
     }
 
-    QString probe(const QByteArray& directory) {
+    [[noreturn]] void remoteExit(bool partialFrame = false) {
+        throw ssh_detail::remoteFailure(closeChannel(), diagnostics_, partialFrame);
+    }
+
+    QString probe(const QByteArray& command) {
         stage("探测设备环境", 5000);
         channel_ = request([&] { return libssh2_channel_open_session(session_); }, "无法创建 SSH 执行通道");
-        const auto command = launchCommand(directory, config_.intervalMs);
         request([&] { return libssh2_channel_exec(channel_, command.constData()); }, "远端不允许前台执行");
         running_ = true;
         QByteArray greeting;
@@ -305,7 +398,7 @@ class Attempt {
         }
         if (greeting == "EMBWAVE-M3 aarch64\n" || greeting == "EMBWAVE-M3 arm64\n") return "aarch64";
         if (greeting == "EMBWAVE-M3 x86_64\n" || greeting == "EMBWAVE-M3 amd64\n") return "x86_64";
-        fail(SshResult::Fatal, "不支持的设备架构或异常的 SSH 标准输出");
+        fail(SshResult::Fatal, "请确认设备为 x86_64 或 ARM64，并检查登录脚本是否输出额外文本");
     }
 
     void finishUpload() {
@@ -316,7 +409,7 @@ class Attempt {
                 const int rc = libssh2_sftp_close_handle(file_);
                 if (rc != LIBSSH2_ERROR_EAGAIN) file_ = nullptr;
                 return rc;
-            }, "无法完成 SFTP 文件写入");
+            }, "无法完成 SFTP 写入，请检查磁盘空间、配额和权限");
         }
         if (sftp_) {
             request([&] {
@@ -344,7 +437,7 @@ class Attempt {
         file_ = request([&] {
             return libssh2_sftp_open(sftp_, path.constData(),
                 LIBSSH2_FXF_WRITE | LIBSSH2_FXF_CREAT | LIBSSH2_FXF_EXCL, 0600);
-        }, "创建采集器文件失败，请检查 SFTP 目录与写权限");
+        }, "创建采集器文件失败，请检查 SFTP 目录、写权限和剩余空间");
         for (qsizetype pos = 0; pos < bytes.size();) {
             auto n = request([&] {
                 return libssh2_sftp_write(file_, bytes.constData() + pos,
@@ -354,7 +447,7 @@ class Attempt {
             pos += n;
         }
         finishUpload();
-        stage("校验并启动采集器", 5000);
+        stage("校验并启动采集器 · " + arch, 5000);
         if (callbacks_.launching) callbacks_.launching();
         send("START " + hash + "\n");
     }
@@ -368,26 +461,24 @@ class Attempt {
                 send("PING\n");
                 heartbeat.setRemainingTime(2000);
             }
-            if (callbacks_.pathUpdate) {
+            if (!config_.systemOnly && callbacks_.pathUpdate) {
                 const auto update = callbacks_.pathUpdate();
                 if (!update.isEmpty()) send(update);
             }
-            if (!receive(input)) remoteExit();
+            if (!receive(input)) remoteExit(!input.isEmpty());
             while (input.size() >= 4) {
-                const quint32 size = qFromBigEndian<quint32>(input.constData());
-                if (!size || size > maxPayload)
-                    fail(SshResult::Fatal, "无效的采集帧长度，请检查启动脚本或协议版本");
-                if (input.size() < 4 + size) break;
-                if (!callbacks_.frame(input.mid(4, size), arch))
+                auto frame = ssh_detail::takeFrame(input);
+                if (frame.isEmpty()) break;
+                check();
+                if (!callbacks_.frame(std::move(frame), arch))
                     fail(SshResult::Fatal, "采集快照校验失败，请检查协议版本和设备身份");
-                input.remove(0, 4 + size);
-                stage_ = "接收采集快照";
+                stage_ = QStringLiteral("接收采集快照");
                 deadline_.setRemainingTime(std::max(6000, config_.intervalMs * 2 + 1000));
             }
         }
     }
 
-    void finish() {
+    void finish(SshResult& result) {
         closing_ = true;
         deadline_.setRemainingTime(1500);
         finishUpload();
@@ -398,11 +489,9 @@ class Attempt {
                 QByteArray discard;
                 while (receive(discard)) discard.clear();
             }
-            request([&] { return libssh2_channel_close(channel_); }, "关闭执行通道失败");
-            const int status = libssh2_channel_get_exit_status(channel_);
-            request([&] { return libssh2_channel_free(channel_); }, "释放执行通道失败");
-            channel_ = nullptr;
-            if (status == 79) fail(SshResult::Fatal, "临时目录清理失败");
+            const int status = closeChannel();
+            if (status == 79)
+                result.message += "，" + ssh_detail::remoteFailure(status, {}, false).message;
         }
         if (session_)
             request([&] { return libssh2_session_disconnect(session_, "EmbWave"); }, "SSH 关闭失败");
@@ -429,17 +518,21 @@ public:
         try {
             if (config_.host.isEmpty() || !config_.port || config_.user.isEmpty() || !callbacks_.frame)
                 fail(SshResult::Fatal, "请填写有效的 SSH 主机、端口和用户名");
-            const auto directory = deploymentPath(config_.remoteDir);
+            const auto plan = ssh_detail::deployment(config_);
             connectSocket();
             authenticate();
-            const auto arch = probe(directory);
-            deploy(directory, arch);
+            const auto arch = probe(plan.command);
+            deploy(plan.directory, arch);
             stream(arch);
         } catch (SshResult& result) {
+            if (result.code == SshResult::Fatal || result.code == SshResult::Retry)
+                result.message = stage_ + " · " + result.message;
+            if (running_ && result.code == SshResult::Retry && callbacks_.streamLost)
+                callbacks_.streamLost(result.message);
             try {
-                finish();
-            } catch (const SshResult&) {
-                if (running_) result.message += "，未确认远端清理";
+                finish(result);
+            } catch (const SshResult& cleanup) {
+                if (running_) result.message += "，未确认远端清理（" + cleanup.message + "）";
             }
             return result;
         }

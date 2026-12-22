@@ -1,4 +1,4 @@
-# embwave-collector · M5
+# embwave-collector · M7
 
 在 Linux x86_64 和 AArch64 上以前台普通用户进程运行。一次启动对应一个采集会话。读取 procfs、sysfs 和本地挂载点，无需更改业务程序。采集器不打开监听端口，不读取完整命令行、环境变量、业务报文或其他进程内存。
 
@@ -33,6 +33,7 @@ cmake --build build --parallel 2
 | `--format jsonl` | 默认格式，每行一个 UTF-8 JSON 对象，原始计数值使用整数 |
 | `--format protobuf` | stdout 二进制流，需使用无伪终端的管道或文件重定向 |
 | `--managed` | 桌面受控模式。从 stdin 接收以换行结尾的 PING、STOP 和 PATHS，控制流关闭或 15 秒无心跳时退出 |
+| `--system-only` | 资源对照测试用。跳过进程遍历，保留系统指标和采集器自身 CPU、RSS。进程、线程计数为零，进程表标记不完整，关闭路径订阅。桌面正常连接默认仍采完整表 |
 | `--version`、`--help` | 版本与用法 |
 
 首帧只建立差分基线，速率从第二帧开始出现。JSONL 的缺测标为 `null`，命令行预览显示 `-`。标准错误仅用于诊断。退出码 0 表示正常结束、停止或读端关闭，1 表示运行故障，2 表示参数错误。
@@ -46,10 +47,10 @@ build-linux/collector/embwave-collector --count 10 | python3 tools/preview.py --
 **Windows 远程预览** 需要本机 Python 和 OpenSSH。指定已编译的 Linux 目标文件，首次连接请核对 SSH 主机指纹。可用 `--known-hosts FILE` 限定已核对的密钥文件并拒绝未知密钥。临时目录在设备 `/tmp` 下，需要可写、允许执行。命令默认采 10 帧，远程预览的 `--count` 范围为 1～3600。脚本在设备端使用 shell 临时文件，结束时尝试清理，中断后应检查是否有本会话残留。
 
 ```powershell
-python tools/preview.py --target user@device --binary dist/EmbWave-M5/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
+python tools/preview.py --target user@device --binary dist/EmbWave-M7/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
 ```
 
-将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M5/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M7/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
 
 ## M5 按需读取可执行文件路径
 
@@ -60,6 +61,9 @@ python tools/preview.py --target user@device --binary dist/EmbWave-M5/collectors
 - 未订阅时省略 Protobuf 字段 `Process.exe_path`，JSONL 为 `null`。已订阅但权限不足、内核线程无映像、链接消失或路径过长时传空字符串，基础指标和进程表完整性不受影响。成功时传路径文本，保留内核附加的 ` (deleted)` 标识。非法 UTF-8 字节使用替代字符显示。路径只供辨认，不能单独作为进程身份。
 
 ## 快照语义
+
+- M7 保留前 32,768 个可读取实例，超限或漏读时累计到本帧的 `skipped_processes` 并将 `processes_complete` 设为假。超限时采集器本身也可能不在表中，缺测的自身开销不能当作零。
+- 网卡计数器仍逐帧读取。网卡地址按 Linux 路由 Netlink 的链路和地址通知刷新，网卡身份或状态变化也会强制重读，最长约 30 秒复核一次。订阅失败时逐帧查询。该套接字只接收本机内核通知，不占用 TCP 或 UDP 端口。
 
 - 每帧带版本、会话标识、序号、单调时钟纳秒、实际经过时间及配置周期。只在同一会话内做差分。过期的采样时隙跳过并计数。每帧重复主机元数据，便于独立分析。
 - 整机和分核 CPU 取八项 tick 增量之和，扣除 idle 和 iowait，guest 不重复计入。原始数组及分项比例的顺序见 [snapshot.proto](../protocol/snapshot.proto)。分核峰值由 PC 对历史窗口计算。

@@ -1,10 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -26,7 +26,7 @@ struct Process {
 
 struct ProcessScan {
     std::vector<Process> processes;
-    // False when /proc enumeration failed or an enumerated PID had no usable stat.
+    // False when the scan was disabled, capped, or an enumerated PID had no usable stat.
     // Missing metadata such as UID does not invalidate the membership list.
     bool complete = false;
     uint64_t skipped = 0;
@@ -36,17 +36,29 @@ struct ProcessScan {
 // counters, so a missing process cannot inherit a stale CPU rate on return.
 class ProcessSampler {
 public:
-    ProcessSampler(long hz, long page_size, std::string proc_root = "/proc");
-    ProcessScan sample(uint64_t monotonic_ns, const PathTargets &paths = {});
+    // Keep this limit aligned with the maximum accepted by desktop/live_model.cpp.
+    static constexpr size_t max_processes = 32768;
+    ProcessSampler(long hz, long page_size, std::string proc_root = "/proc",
+                   size_t limit = max_processes);
+    ProcessScan sample(uint64_t monotonic_ns, const PathTargets &paths = {}) {
+        ProcessScan scan;
+        sampleInto(scan, monotonic_ns, paths);
+        return scan;
+    }
+    void sampleInto(ProcessScan &scan, uint64_t monotonic_ns, const PathTargets &paths = {});
+    std::optional<Process> sampleSelf(uint64_t monotonic_ns);
 
 private:
     struct Counters {
+        int pid;
         uint64_t start_ticks, cpu_ticks;
     };
+    void updateRates(Process *rows, size_t count, uint64_t monotonic_ns);
     long hz_, page_size_;
     std::string root_;
+    size_t limit_;
     uint64_t previous_ns_ = 0;
-    std::unordered_map<int, Counters> previous_;
+    std::vector<Counters> previous_;
 };
 
 } // namespace embwave
