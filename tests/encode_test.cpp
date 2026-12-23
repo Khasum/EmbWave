@@ -15,7 +15,27 @@ int main(int argc, char** argv) {
     task.exe_path = "/opt/路径/\"x\"\\\n\xff";
     sample.supports_paths = true;
     task.virt_bytes = std::numeric_limits<uint64_t>::max();
+    if (task.uid) ++sample.tasks.diagnostics.uid_missing;
     task.uid.reset();
+    // Distinct counts catch any transposition in the hand-written encoder.
+    sample.tasks.diagnostics.vanished = 1;
+    sample.tasks.diagnostics.denied = 2;
+    sample.tasks.diagnostics.read_error = 3;
+    sample.tasks.diagnostics.malformed = 4;
+    sample.tasks.diagnostics.capped = 5;
+    sample.tasks.diagnostics.duplicate = 6;
+    sample.tasks.skipped = sample.tasks.diagnostics.skipped();
+    sample.tasks.complete = false;
+    // Exercise both optional states even when the test kernel has no RAW clock.
+    sample.monotonic_raw_ns.reset();
+    CHECK(encode(sample, Format::JsonLines).find("\"monotonic_raw_ns\":null") != std::string::npos);
+    const auto withoutRaw = encode(sample, Format::Protobuf);
+    sample.monotonic_raw_ns = 5000000000ULL;
+    const auto withRaw = encode(sample, Format::Protobuf);
+    CHECK(withRaw.size() == withoutRaw.size() + 7); // two-byte tag plus five-byte varint
+    CHECK(withRaw.compare(4, withoutRaw.size() - 4, withoutRaw, 4) == 0);
+    CHECK(encode(sample, Format::JsonLines).find("\"monotonic_raw_ns\":5000000000") != std::string::npos);
+    sample.monotonic_raw_ns.reset(); // Include an absent value in the three-frame decoder fixture.
     Filesystem denied;
     denied.error = "permission denied";
     denied.mountpoint = "/missing";
@@ -26,6 +46,9 @@ int main(int argc, char** argv) {
     CHECK(json.find("A\\\"\\\\\\u000a\\u0000采集\xef\xbf\xbd") != json.npos);
     CHECK(json.find("\"uid\":null") != json.npos);
     CHECK(json.find("\"supports_paths\":true") != json.npos);
+    CHECK(json.find("\"skipped_processes\":21") != json.npos);
+    CHECK(json.find("\"process_diagnostics\":{\"vanished\":1,\"denied\":2,\"read_error\":3,"
+                    "\"malformed\":4,\"capped\":5,\"duplicate\":6,") != json.npos);
     CHECK(json.find("\"exe_path\":\"/opt/路径/\\\"x\\\"\\\\\\u000a\xef\xbf\xbd\"") != json.npos);
     CHECK(json.find("\"total_bytes\":null") != json.npos);
     CHECK(json.find("18446744073709551615") != json.npos);

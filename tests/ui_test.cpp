@@ -1,4 +1,6 @@
 #include "window.h"
+#include "health_panel.h"
+#include "monitor.h"
 #include "widgets.h"
 #include <QApplication>
 #include <QComboBox>
@@ -20,6 +22,41 @@ int main(int argc, char **argv)
     QApplication app(argc,argv);
     app.setProperty("testMode",true);
     app.setQuitOnLastWindowClosed(false);
+    {
+        monitor::HealthPanel panel;
+        monitor::Device d;
+        panel.refresh(d);
+        auto label = [&](const char *name) { return panel.findChild<QLabel *>(name); };
+        auto *reasons = label("scanReasons");
+        auto *metadata = label("scanMetadata");
+        CHECK(reasons && metadata && reasons->isHidden() && metadata->isHidden());
+        d.sequence = 1;
+        d.processesComplete = false;
+        panel.refresh(d);
+        CHECK(!reasons->isHidden() && reasons->text().contains("未提供") && metadata->isHidden());
+        CHECK(label("clockRate")->text().contains("至少 30 秒"));
+        d.processHealth.available = true;
+        d.processHealth.disabled = true;
+        d.timing.driftPpm = 1234;
+        panel.refresh(d);
+        CHECK(reasons->isHidden() && label("processHealth")->text().contains("未扫描进程"));
+        CHECK(label("clockReference")->text().contains("不可用"));
+        d.processHealth.disabled = false;
+        d.skippedProcesses = 2;
+        d.processHealth.incomplete = 1;
+        d.processHealth.skipped = 2;
+        d.processHealth.current.vanished = 2;
+        d.processHealth.current.uidMissing = 1;
+        d.processHealth.total = d.processHealth.current;
+        d.timing.monoVsRawPpm = 1236;
+        d.timing.rawVsPcPpm = -2;
+        panel.refresh(d);
+        CHECK(label("processHealth")->text().contains("累计缺测 1 帧 / 2 行"));
+        CHECK(!reasons->isHidden() && reasons->text().count("读取时消失 2") == 2);
+        CHECK(!metadata->isHidden() && metadata->text().contains("本帧 UID 1"));
+        CHECK(label("clockRate")->text().contains("+1234 ppm"));
+        CHECK(label("clockReference")->text().contains("-2 ppm"));
+    }
     monitor::Window window;
     window.resize(1440,860);
     window.show();

@@ -85,27 +85,50 @@ std::optional<uint32_t> effectiveUid(std::string_view status) {
 // Reuse one bounded buffer for stat, the identity header of status and the
 // requested symlink text. Do not read cmdline, environ or process memory.
 using Buffer = std::array<char, 4096>;
-std::string_view readProc(int directory, const char *name, Buffer &buffer) {
+std::string_view readProc(int directory, const char *name, Buffer &buffer, int *error = nullptr) {
     const int file = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (file < 0) return {};
+    if (file < 0) {
+        if (error) *error = errno;
+        return {};
+    }
     ssize_t count;
     do {
         count = read(file, buffer.data(), buffer.size());
     } while (count < 0 && errno == EINTR);
+    if (count < 0 && error) *error = errno; // close() may change errno
     close(file);
     if (count <= 0) return {};
     return {buffer.data(), static_cast<size_t>(count)};
 }
 
-bool readProcess(int root, const char *name, long page_size, const PathTargets &paths, Process &out) {
+// ENOENT is consistent with a process exiting during the scan, but can
+// also result from procfs visibility restrictions. Do not infer an exit.
+void readFailure(ProcessDiagnostics &d, int error) {
+    if (error == ENOENT || error == ESRCH) ++d.vanished;
+    else if (error == EACCES || error == EPERM) ++d.denied;
+    else ++d.read_error;
+}
+
+bool readProcess(int root, const char *name, long page_size, const PathTargets &paths,
+                 Process &out, ProcessDiagnostics &d) {
     // Resolve all entries relative to one procfs PID directory descriptor.
     // PID reuse cannot redirect the status or exe read to a different task.
     const int dir = openat(root, name, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (dir < 0) return false;
+    if (dir < 0) {
+        readFailure(d, errno);
+        return false;
+    }
     Buffer buffer;
-    const bool ok = parseStat(readProc(dir, "stat", buffer), page_size, out);
-    if (ok) out.uid = effectiveUid(readProc(dir, "status", buffer));
-    if (ok && paths.count({out.pid, out.start_ticks})) {
+    int error = 0;
+    const auto stat = readProc(dir, "stat", buffer, &error);
+    if (!parseStat(stat, page_size, out)) {
+        if (stat.empty()) readFailure(d, error);
+        else ++d.malformed;
+        close(dir);
+        return false;
+    }
+    out.uid = effectiveUid(readProc(dir, "status", buffer));
+    if (paths.count({out.pid, out.start_ticks})) {
         // Only inspect the link. Never open the executable or publish a
         // truncated path. Denied access and kernel threads are normal.
         ssize_t length;
@@ -118,7 +141,7 @@ bool readProcess(int root, const char *name, long page_size, const PathTargets &
             out.exe_path.emplace();
     }
     close(dir);
-    return ok;
+    return true;
 }
 
 } // namespace
@@ -166,9 +189,12 @@ void ProcessSampler::sampleInto(ProcessScan &scan, uint64_t monotonic_ns, const 
     rows.clear();
     scan.complete = false;
     scan.skipped = 0;
+    auto &d = scan.diagnostics;
+    d = {};
     const auto closeDir = [](DIR *dir) { closedir(dir); };
     std::unique_ptr<DIR, decltype(closeDir)> root(opendir(root_.c_str()), closeDir);
     if (!root || hz_ <= 0 || page_size_ <= 0) {
+        d.scan_failed = true;
         previous_.clear();
         return;
     }
@@ -178,17 +204,17 @@ void ProcessSampler::sampleInto(ProcessScan &scan, uint64_t monotonic_ns, const 
         const auto *entry = readdir(root.get());
         if (!entry) {
             // A working procfs must contain at least the collector itself.
-            scan.complete = errno == 0 && !scan.skipped && !rows.empty();
+            d.scan_failed = errno != 0 || (rows.empty() && !d.skipped());
             break;
         }
         Process process;
         if (!number(entry->d_name, process.pid) || process.pid <= 0) continue;
-        if (rows.size() >= limit_ ||
-            !readProcess(dirfd(root.get()), entry->d_name, page_size_, paths, process)) {
-            ++scan.skipped;
+        if (rows.size() >= limit_) {
+            ++d.capped;
             continue;
         }
-        rows.push_back(std::move(process));
+        if (readProcess(dirfd(root.get()), entry->d_name, page_size_, paths, process, d))
+            rows.push_back(std::move(process));
     }
     const auto byPid = [](const Process &a, const Process &b) { return a.pid < b.pid; };
     if (!std::is_sorted(rows.begin(), rows.end(), byPid))
@@ -196,9 +222,14 @@ void ProcessSampler::sampleInto(ProcessScan &scan, uint64_t monotonic_ns, const 
     const auto end = std::unique(rows.begin(), rows.end(),
                                  [](const Process &a, const Process &b) { return a.pid == b.pid; });
     if (end != rows.end()) {
-        scan.skipped += rows.end() - end;
-        scan.complete = false;
+        d.duplicate = rows.end() - end;
         rows.erase(end, rows.end());
+    }
+    scan.skipped = d.skipped();
+    scan.complete = !d.scan_failed && !scan.skipped;
+    for (const auto &p : rows) {
+        if (!p.uid) ++d.uid_missing;
+        if (p.exe_path && p.exe_path->empty()) ++d.path_missing;
     }
     updateRates(rows.data(), rows.size(), monotonic_ns);
 }

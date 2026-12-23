@@ -2,7 +2,7 @@
 # Run after a Release build. Keep the generated dist directory out of Git.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$dest = Join-Path $root 'dist\EmbWave-M7'
+$dest = Join-Path $root 'dist\EmbWave-M7.1'
 $qtpaths = (Get-Command qtpaths.exe -CommandType Application).Source
 $bin = & $qtpaths --binaries-dir
 $plugins = & $qtpaths --plugin-dir
@@ -28,7 +28,8 @@ foreach ($arch in 'linux-arm64','linux-x86_64') {
     if ($elf.Length -lt 64 -or [BitConverter]::ToUInt32($elf,0) -ne 0x464c457f -or
             $elf[4] -ne 2 -or $elf[5] -ne 1 -or [BitConverter]::ToUInt16($elf,18) -ne $machine -or
             ![Text.Encoding]::ASCII.GetString($elf).Contains('--managed') -or
-            ![Text.Encoding]::ASCII.GetString($elf).Contains('--system-only')) { throw "Wrong architecture or old collector in $source" }
+            ![Text.Encoding]::ASCII.GetString($elf).Contains('process_diagnostics') -or
+            ![Text.Encoding]::ASCII.GetString($elf).Contains('monotonic_raw_ns')) { throw "Wrong architecture or old collector in $source" }
     $folder = Join-Path $dest "collectors\$arch"
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
     Copy-Item -LiteralPath $source -Destination (Join-Path $folder 'embwave-collector') -Force

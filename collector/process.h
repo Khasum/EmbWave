@@ -24,12 +24,22 @@ struct Process {
     std::optional<std::string> exe_path; // Absent if not requested, empty on read failure.
 };
 
+struct ProcessDiagnostics {
+    uint64_t vanished = 0, denied = 0, read_error = 0, malformed = 0, capped = 0, duplicate = 0;
+    uint64_t uid_missing = 0, path_missing = 0;
+    bool scan_failed = false, disabled = false, self_missing = false;
+    uint64_t skipped() const {
+        return vanished + denied + read_error + malformed + capped + duplicate;
+    }
+};
+
 struct ProcessScan {
     std::vector<Process> processes;
     // False when the scan was disabled, capped, or an enumerated PID had no usable stat.
     // Missing metadata such as UID does not invalidate the membership list.
     bool complete = false;
     uint64_t skipped = 0;
+    ProcessDiagnostics diagnostics;
 };
 
 // Each sampler belongs to one boot/session. A sample keeps only the previous

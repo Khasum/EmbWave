@@ -19,6 +19,17 @@ uint64_t monotonicNs() {
 
 namespace {
 
+// Diagnostic only. A kernel or container without this clock must still
+// provide the usual snapshot, with no raw timestamp and no invented zero.
+std::optional<uint64_t> rawMonotonicNs() {
+#ifdef CLOCK_MONOTONIC_RAW
+    timespec raw{};
+    if (clock_gettime(CLOCK_MONOTONIC_RAW, &raw) == 0)
+        return uint64_t(raw.tv_sec) * 1000000000ULL + raw.tv_nsec;
+#endif
+    return std::nullopt;
+}
+
 std::string lineFrom(const char* path, std::string_view key = {}) {
     std::ifstream file(path);
     std::string line;
@@ -71,8 +82,9 @@ Sampler::Sampler(uint32_t interval_ms, bool managed, bool system_only)
 }
 
 const Snapshot& Sampler::sample(uint64_t skipped_intervals, const PathTargets& paths) {
-    const auto now = monotonicNs();
     auto& s = data_;
+    const auto now = monotonicNs();
+    s.monotonic_raw_ns = rawMonotonicNs();
     if (s.seq) s.elapsed_ns = now - s.monotonic_ns;
     ++s.seq;
     s.monotonic_ns = now;
@@ -82,6 +94,7 @@ const Snapshot& Sampler::sample(uint64_t skipped_intervals, const PathTargets& p
     s.rss_bytes.reset();
     s.cpu_pct.reset();
     if (system_only_) {
+        s.tasks.diagnostics.disabled = true;
         // An empty, incomplete table never confirms the exit of a tracked PID.
         if (const auto self = processes_.sampleSelf(now)) {
             s.rss_bytes = self->rss_bytes;
@@ -96,7 +109,10 @@ const Snapshot& Sampler::sample(uint64_t skipped_intervals, const PathTargets& p
                 s.cpu_pct = process.cpu_pct;
             }
         }
-        if (!s.rss_bytes) s.tasks.complete = false; // A full list must include this collector.
+        if (!s.rss_bytes) {
+            s.tasks.diagnostics.self_missing = true;
+            s.tasks.complete = false;
+        }
     }
     // Mount statistics have their own cadence and an explicit timestamp.
     if (s.seq == 1 || now - s.filesystems_sample_ns >= 10000000000ULL) {

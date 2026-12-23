@@ -8,6 +8,7 @@ class Library final : public QWidget {
 public:
     explicit Library(QWidget *parent = nullptr);
     void display(const QList<Source> &sources, const Chart *selected);
+    void releaseCatalog();
     std::function<void(const Source &, bool overlay)> addMetric;
 private:
     struct Impl;

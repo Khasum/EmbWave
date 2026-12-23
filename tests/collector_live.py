@@ -66,7 +66,26 @@ def check_system(frame, before, after):
                   "filesystem availability")
 
 
+def check_diagnostics(frame, disabled=False):
+    d = frame["process_diagnostics"]
+    rows = frame["processes"]
+    reasons = ("vanished", "denied", "read_error", "malformed", "capped", "duplicate")
+    check(sum(d[name] for name in reasons) == frame["skipped_processes"], "skip reasons")
+    check(d["uid_missing"] == sum(p["uid"] is None for p in rows), "missing effective UID")
+    check(d["path_missing"] == sum(p["exe_path"] == "" for p in rows), "missing requested path")
+    check(d["disabled"] is disabled, "process enumeration mode")
+    self_missing = not disabled and not any(p["pid"] == frame["collector"]["pid"] for p in rows)
+    check(d["self_missing"] is self_missing, "missing collector row")
+    complete = not (frame["skipped_processes"] or d["scan_failed"] or disabled or self_missing)
+    check(frame["processes_complete"] is complete, "scan state consistent with causes")
+
+
 def check_rates(frame, previous):
+    raw = frame["monotonic_raw_ns"]
+    if raw is not None:
+        check(type(raw) is int and raw >= 0, "raw clock in nanoseconds")
+        if previous.get("monotonic_raw_ns") is not None:
+            check(raw > previous["monotonic_raw_ns"], "raw monotonic elapsed time")
     cpus = {cpu["name"]: cpu for cpu in frame["cpus"]}
     old = {cpu["name"]: cpu for cpu in previous.get("cpus", [])}
     if frame["online_cpus"] is not None:
@@ -125,6 +144,12 @@ def snapshots(cmd):
     sleeper = sp.Popen(["sleep", "5"], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     try:
         before = reference()
+        def raw_time():
+            try:
+                return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+            except (AttributeError, OSError):
+                return None
+        raw_start = raw_time()
         sample = sp.Popen(cmd + ["--count", "3", "--interval-ms", "500"],
                           stdout=sp.PIPE, stderr=sp.DEVNULL)
         try:
@@ -133,11 +158,15 @@ def snapshots(cmd):
         finally:
             stop(sample)
         after = reference()
+        raw_end = raw_time()
         frames = [json.loads(line) for line in data.splitlines()]
         check(len(frames) == 3, "snapshot count")
         previous = {}
         seen = False
         for seq, frame in enumerate(frames, 1):
+            raw = frame["monotonic_raw_ns"]
+            if raw_start is not None and raw_end is not None and raw is not None:
+                check(raw_start <= raw <= raw_end, "raw clock within observation window")
             check(frame["seq"] == seq and frame["interval_ms"] == 500, "sequence or interval")
             elapsed = frame["elapsed_ns"]
             if previous:
@@ -146,6 +175,7 @@ def snapshots(cmd):
             else:
                 check(elapsed is None, "first elapsed interval")
             check_system(frame, before, after)
+            check_diagnostics(frame)
             check_rates(frame, previous)
             stats = frame["collector"]
             check(stats["pid"] == sample.pid and stats["sample_us"] >= 0, "collector statistics")
@@ -200,6 +230,7 @@ def system_only(cmd):
             check(select.select([child.stdout], [], [], 5)[0], "system-only timeout")
             frame = json.loads(child.stdout.readline())
             check_system(frame, before, reference())
+            check_diagnostics(frame, disabled=True)
             check_rates(frame, previous)
             check(frame["seq"] == seq and frame["processes"] == [] and
                   frame["processes_complete"] is False and frame["process_count"] == 0 and
@@ -330,6 +361,7 @@ def managed_paths(cmd):
             check(select.select([child.stdout], [], [], 5)[0], "path sample timeout")
             frame = json.loads(child.stdout.readline())
             check(frame["collector"]["supports_paths"] is True, "managed path support")
+            check_diagnostics(frame)
             for row in frame["processes"]:
                 if row["pid"] != child.pid:
                     check(row["exe_path"] is None, "unrequested path in managed snapshot")

@@ -15,7 +15,7 @@ struct Snapshot {
     Host host;
     std::string session_id;
     uint64_t seq = 0, monotonic_ns = 0;
-    std::optional<uint64_t> elapsed_ns;
+    std::optional<uint64_t> elapsed_ns, monotonic_raw_ns;
     uint32_t interval_ms = 0;
     uint32_t pid = 0;
     std::optional<uint64_t> rss_bytes;

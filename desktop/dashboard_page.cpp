@@ -264,7 +264,8 @@ struct DashboardPage::Impl final : QObject {
         draft.reset();
         baseline={};
         creating=false;
-        metrics.clear();
+        metrics = {};
+        library->releaseCatalog();
         selected=0;
         controls();
         draw();

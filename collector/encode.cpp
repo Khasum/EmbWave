@@ -285,6 +285,21 @@ std::string encode(const Snapshot& s, Format format) {
     out.field(22, "process_count", s.tasks.processes.size());
     out.field(23, "thread_count", s.thread_count);
     out.field(24, "filesystems_sample_ns", s.filesystems_sample_ns);
+    out.object(25, "process_diagnostics", [&](Message& w) {
+        const auto& d = s.tasks.diagnostics;
+        w.field(1, "vanished", d.vanished);
+        w.field(2, "denied", d.denied);
+        w.field(3, "read_error", d.read_error);
+        w.field(4, "malformed", d.malformed);
+        w.field(5, "capped", d.capped);
+        w.field(6, "duplicate", d.duplicate);
+        w.field(7, "uid_missing", d.uid_missing);
+        w.field(8, "path_missing", d.path_missing);
+        w.field(9, "scan_failed", d.scan_failed);
+        w.field(10, "disabled", d.disabled);
+        w.field(11, "self_missing", d.self_missing);
+    });
+    out.field(26, "monotonic_raw_ns", s.monotonic_raw_ns);
 
     auto payload = out.finish();
     if (format == Format::JsonLines) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "timing.h"
+
 #include <QDateTime>
 #include <QHash>
 #include <QList>
@@ -135,6 +137,32 @@ struct NetworkInterface {
     NetworkCounters rx, tx;
 };
 
+// Per-scan counts and session totals. A missing UID or path does not
+// invalidate the process identity. The six skip reasons are disjoint.
+struct ScanCounts {
+    quint64 vanished = 0, denied = 0, readError = 0, malformed = 0, capped = 0, duplicate = 0;
+    quint64 uidMissing = 0, pathMissing = 0, scanFailed = 0, selfMissing = 0;
+    void add(const ScanCounts &c) {
+        vanished += c.vanished;
+        denied += c.denied;
+        readError += c.readError;
+        malformed += c.malformed;
+        capped += c.capped;
+        duplicate += c.duplicate;
+        uidMissing += c.uidMissing;
+        pathMissing += c.pathMissing;
+        scanFailed += c.scanFailed;
+        selfMissing += c.selfMissing;
+    }
+};
+
+struct ProcessHealth {
+    bool available = false, disabled = false;
+    ScanCounts current, total;
+    quint64 incomplete = 0, skipped = 0, unknown = 0;
+    QDateTime lastIncomplete;
+};
+
 struct Device {
     QString name, ip, arch, os;
     QString dashboardId; // stable profile ID, independent of alias and sidebar order
@@ -157,6 +185,9 @@ struct Device {
     quint64 skippedIntervals = 0, droppedSnapshots = 0, skippedProcesses = 0;
     quint64 coalesced = 0; // GUI notifications superseded in this session
     qsizetype payloadBytes = 0;
+    TimingStats timing;
+    quint64 deviceNs = 0, receivedNs = 0, rawNs = 0; // independent monotonic clock domains
+    ProcessHealth processHealth;
     QList<Volume> volumes;
     QStringList interfaces; // current names only; networks may retain a missing interface's history
     QHash<QString, NetworkInterface> networks;

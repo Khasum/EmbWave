@@ -128,6 +128,62 @@ QByteArray bytes(const Frame &f) {
 } // namespace
 
 int main() {
+    {
+        monitor::LiveModel live;
+        const auto &snapshot = live.device();
+        const auto &health = snapshot.processHealth;
+        QString reason;
+        auto send = [&](const Frame &f, quint64 now) {
+            return live.apply(bytes(f), "aarch64", {}, reason, 1000, now);
+        };
+        auto first = frame(1, 100);
+        first.mutable_process_diagnostics()->set_uid_missing(1);
+        first.set_monotonic_raw_ns(73 * second);
+        CHECK(send(first, second));
+        CHECK(health.available && !health.incomplete && health.total.uidMissing == 1);
+        CHECK(snapshot.rawNs == 73 * second && !snapshot.timing.device.count);
+        auto partial = frame(2, 101);
+        removeWorker(partial, false);
+        auto *diag = partial.mutable_process_diagnostics();
+        diag->set_uid_missing(1);
+        diag->set_vanished(1);
+        diag->set_denied(std::numeric_limits<quint64>::max());
+        CHECK(!send(partial, 2 * second));
+        CHECK(!health.incomplete && health.total.uidMissing == 1 && !snapshot.timing.device.count);
+        diag->clear_denied();
+        CHECK(send(partial, 2 * second + 17'000'000));
+        CHECK(health.incomplete == 1 && health.current.vanished == 1 && health.lastIncomplete.isValid());
+        CHECK(snapshot.processes.size() == 2 && snapshot.processes.last().uncertain);
+        CHECK(snapshot.timing.device.meanMs == 1000 && snapshot.timing.arrival.p95Ms == 17);
+        CHECK(snapshot.rawNs == 0 && snapshot.deviceNs == 101 * second);
+        auto recovered = frame(3, 102);
+        recovered.mutable_processes(0)->set_exe_path("");
+        auto *metadata = recovered.mutable_process_diagnostics();
+        metadata->set_uid_missing(1);
+        CHECK(!send(recovered, 3 * second));
+        metadata->set_path_missing(1);
+        metadata->set_scan_failed(true);
+        CHECK(!send(recovered, 3 * second));
+        metadata->clear_scan_failed();
+        CHECK(send(recovered, 3 * second));
+        CHECK(health.current.vanished == 0 && health.total.vanished == 1 && health.skipped == 1);
+        CHECK(health.total.pathMissing == 1 && health.total.uidMissing == 3 && health.incomplete == 1);
+        CHECK(snapshot.processesComplete && !snapshot.processes.last().uncertain);
+        auto older = frame(4, 103);
+        removeWorker(older, false);
+        CHECK(send(older, 4 * second));
+        CHECK(!health.available && health.unknown == 1 && health.incomplete == 2);
+        live.disconnected();
+        auto system = frame(1, 145, "system");
+        system.clear_processes();
+        system.set_process_count(0);
+        system.set_thread_count(0);
+        system.set_processes_complete(false);
+        system.mutable_process_diagnostics()->set_disabled(true);
+        CHECK(send(system, 5 * second));
+        CHECK(health.disabled && !health.incomplete && !health.unknown && !health.total.uidMissing);
+        CHECK(!snapshot.timing.device.count && !snapshot.timing.arrivalGaps);
+    }
     monitor::LiveModel model;
     const auto &d = model.device();
     QString error;

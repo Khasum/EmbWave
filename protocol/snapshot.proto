@@ -29,6 +29,28 @@ message Snapshot {
   optional uint64 process_count = 22;
   optional uint64 thread_count = 23;
   optional uint64 filesystems_sample_ns = 24;
+  // Absent on collectors before M7.1. All fields describe this scan only.
+  optional ProcessDiagnostics process_diagnostics = 25;
+  // Diagnostic companion to monotonic_ns, read immediately afterwards.
+  // Linux CLOCK_MONOTONIC_RAW may be unavailable. Compare deltas only.
+  optional uint64 monotonic_raw_ns = 26;
+}
+
+message ProcessDiagnostics {
+  // Disjoint skipped-row counts. Their sum equals skipped_processes.
+  optional uint64 vanished = 1;   // PID or stat no longer visible (ENOENT/ESRCH)
+  optional uint64 denied = 2;     // EACCES/EPERM reading the PID directory or stat
+  optional uint64 read_error = 3; // Other I/O error or empty read
+  optional uint64 malformed = 4;  // Invalid stat fields or PID mismatch
+  optional uint64 capped = 5;     // Skipped at the process row limit
+  optional uint64 duplicate = 6;  // Duplicate PID in a scan
+  // Metadata of retained rows. Neither counter makes membership incomplete.
+  optional uint64 uid_missing = 7;
+  optional uint64 path_missing = 8; // Only for a requested executable hint
+  // Scan-wide conditions, not individual skipped rows.
+  optional bool scan_failed = 9;
+  optional bool disabled = 10;     // --system-only
+  optional bool self_missing = 11; // Full scan did not include the collector
 }
 
 message Host {

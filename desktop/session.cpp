@@ -118,7 +118,8 @@ void Session::receiveFrame() {
         visible_ = std::move(latest_);
     }
     project();
-    publish(visible_.processesComplete ? "在线" : "在线 · 部分进程缺测");
+    publish(visible_.processHealth.disabled ? "在线 · 仅系统指标" :
+            visible_.processesComplete ? "在线" : "在线 · 部分进程缺测");
 }
 
 void Session::attempt() {
@@ -178,11 +179,12 @@ void Session::attempt() {
             return update;
         };
         callbacks.frame = [this, &invalid](QByteArray payload, QString arch) {
+            const auto received = LiveModel::receiptTimeNs();
             {
                 QMutexLocker lock(&mutex_);
                 model_.setTracked(tracked_);
             }
-            if (!model_.apply(payload, arch, {}, invalid, config_.intervalMs)) return false;
+            if (!model_.apply(payload, arch, {}, invalid, config_.intervalMs, received)) return false;
             ++frames_;
             queueFrame();
             return true;

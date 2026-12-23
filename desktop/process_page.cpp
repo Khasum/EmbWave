@@ -107,8 +107,13 @@ public:
             if (pending.contains(id)) {
                 rows[i] = device.processes.at(pending.take(id));
             } else {
-                beginRemoveRows({}, i, i);
-                rows.removeAt(i);
+                // Returning to this page after a burst of process turnover
+                // can retire hundreds of consecutive rows. Notify the proxy
+                // once per range, preserving the indices of surviving rows.
+                const int last = i;
+                while (i > 0 && !pending.contains(rows.at(i-1).key())) --i;
+                beginRemoveRows({}, i, last);
+                rows.remove(i, last - i + 1);
                 endRemoveRows();
             }
         }

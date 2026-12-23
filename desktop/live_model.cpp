@@ -5,6 +5,7 @@
 #include <QSet>
 #include <QTime>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -31,7 +32,7 @@ bool validProcesses(const wire::Snapshot &f) {
         !f.has_process_count() || !f.has_thread_count() ||
         f.process_count() != quint64(f.processes_size()) || f.processes_size() > maxProcesses)
         return false;
-    quint64 threads = 0;
+    quint64 threads = 0, uidMissing = 0, pathMissing = 0;
     QSet<quint32> seen;
     const auto &self = f.collector();
     for (const auto &p : f.processes()) {
@@ -49,9 +50,44 @@ bool validProcesses(const wire::Snapshot &f) {
             return false;
         seen.insert(p.pid());
         threads += p.threads();
+        uidMissing += !p.has_uid();
+        pathMissing += p.has_exe_path() && p.exe_path().empty();
+    }
+    if (f.has_process_diagnostics()) {
+        const auto &c = f.process_diagnostics();
+        // Bound each term before subtracting so a malformed uint64 sum
+        // cannot wrap into an apparently consistent count.
+        quint64 remaining = f.skipped_processes();
+        for (const auto count : {c.vanished(), c.denied(), c.read_error(),
+                                 c.malformed(), c.capped(), c.duplicate()}) {
+            if (count > remaining) return false;
+            remaining -= count;
+        }
+        if (remaining || c.uid_missing() != uidMissing || c.path_missing() != pathMissing ||
+            c.self_missing() != (!c.disabled() && !seen.contains(self.pid())) ||
+            (c.disabled() && (c.scan_failed() || f.process_count() || f.skipped_processes())) ||
+            f.processes_complete() != !(c.disabled() || c.scan_failed() || c.self_missing() ||
+                                        f.skipped_processes())) return false;
     }
     return threads == f.thread_count() &&
            (!f.processes_complete() || (!f.skipped_processes() && seen.contains(self.pid())));
+}
+
+void updateProcessHealth(Device &d, const wire::Snapshot &f) {
+    auto &h = d.processHealth;
+    if (f.seq() == 1) h = {};
+    const auto &c = f.process_diagnostics();
+    h.available = f.has_process_diagnostics();
+    h.disabled = c.disabled();
+    h.current = {c.vanished(), c.denied(), c.read_error(), c.malformed(), c.capped(),
+                 c.duplicate(), c.uid_missing(), c.path_missing(), c.scan_failed(), c.self_missing()};
+    h.total.add(h.current);
+    if (!f.processes_complete() && !h.disabled) {
+        h.lastIncomplete = d.lastSample;
+        ++h.incomplete;
+        h.unknown += !h.available;
+        h.skipped += f.skipped_processes();
+    }
 }
 
 bool validSystem(const wire::Snapshot &f) {
@@ -238,8 +274,15 @@ void LiveModel::disconnected() {
     }
 }
 
+quint64 LiveModel::receiptTimeNs() {
+    using namespace std::chrono;
+    return quint64(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+}
+
 bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
-                      const QString &preferredInterface, QString &error, int expectedIntervalMs) {
+                      const QString &preferredInterface, QString &error, int expectedIntervalMs,
+                      quint64 receivedNs) {
+    if (!receivedNs) receivedNs = receiptTimeNs();
     error.clear();
     auto fail = [&](const QString &reason) { error = reason; return false; };
     wire::Snapshot f;
@@ -354,6 +397,11 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
     d.droppedSnapshots = self.dropped_snapshots();
     d.skippedProcesses = f.skipped_processes();
     d.payloadBytes = payload.size();
+    d.deviceNs = f.monotonic_ns();
+    d.receivedNs = receivedNs;
+    d.rawNs = f.monotonic_raw_ns();
+    d.timing = timing_.observe(d.deviceNs, receivedNs, d.intervalMs, d.skippedIntervals, first, d.rawNs);
+    updateProcessHealth(d, f);
     d.uptime = "—";
     if (f.has_uptime_sec()) {
         const qint64 t = qint64(f.uptime_sec());

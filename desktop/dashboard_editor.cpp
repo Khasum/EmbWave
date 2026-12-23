@@ -112,6 +112,10 @@ struct Library::Impl : QObject {
     QPushButton *overlay = button("叠加","metricOverlay");
     std::optional<Chart> selected;
     QHash<QString,QTreeWidgetItem *> groups;
+    // One row of indices per device until the process category is expanded.
+    // A closed category should not allocate four tree items per process.
+    QHash<QTreeWidgetItem *,QList<int>> deferred;
+    const QIcon tx = wave(teal), rx = wave(amber), generic = wave(blue);
     QSet<QString> expanded;
     bool filtering = false;
 
@@ -147,6 +151,9 @@ struct Library::Impl : QObject {
         actions->addWidget(overlay,1);
         layout->addLayout(actions);
         connect(tree,&QTreeWidget::currentItemChanged,this,[this]{ updateActions(); });
+        connect(tree,&QTreeWidget::itemExpanded,this,[this](QTreeWidgetItem *item) {
+            populate(item);
+        });
         connect(tree,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem *item){
             if (tree->indexOf(item)>=0) submit(false);
         });
@@ -181,12 +188,44 @@ struct Library::Impl : QObject {
             if (it.value()->isExpanded()) expanded.insert(it.key());
     }
 
+    QTreeWidgetItem *leaf(QTreeWidgetItem *parent, int index, const QString &name,
+                          const QString &category) {
+        const auto &s = tree->entries.at(index);
+        auto *item = new QTreeWidgetItem(parent,{name});
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+        item->setIcon(0,s.kind==Kind::Tx ? tx : s.kind==Kind::Rx ? rx : generic);
+        item->setToolTip(0,description(s));
+        item->setData(0,Qt::UserRole,index);
+        item->setData(0,Qt::UserRole+1,category+" "+sourceName(s)+" "+s.path);
+        return item;
+    }
+
+    void populate(QTreeWidgetItem *parent, const Source &last = {}) {
+        const auto indices = deferred.take(parent);
+        for (const int i : indices) {
+            const auto &s = tree->entries.at(i);
+            const auto id = s.device+"/proc/"+QString::number(s.process.pid)+"/"+QString::number(s.process.started);
+            auto *branch = groups.value(id);
+            if (!branch) {
+                const auto text = QString("%1 · %2").arg(s.object,QString::number(s.process.pid));
+                branch = new QTreeWidgetItem(parent,{text});
+                branch->setFlags(Qt::ItemIsEnabled);
+                branch->setToolTip(0,Qt::convertFromPlainText(text));
+                groups.insert(id,branch);
+                if (expanded.contains(id)) branch->setExpanded(true);
+            }
+            auto *item = leaf(branch,i,metricName(s.kind),"进程");
+            if (!last.device.isEmpty() && sameSource(last,s)) tree->setCurrentItem(item);
+        }
+    }
+
     int match(QTreeWidgetItem *parent, const QStringList &terms) {
         int n = 0;
         for (int i=0; i<parent->childCount(); ++i) {
             auto *item = parent->child(i);
             int matches;
             if (item->childCount()) matches = match(item,terms);
+            else if (auto it = deferred.constFind(item); it != deferred.cend()) matches = int(it->size());
             else {
                 const QString haystack = item->data(0,Qt::UserRole+1).toString();
                 matches = std::all_of(terms.begin(),terms.end(),[&](const QString &word) {
@@ -202,6 +241,10 @@ struct Library::Impl : QObject {
     void filter() {
         const auto terms = search->text().simplified().split(' ',Qt::SkipEmptyParts);
         filtering = !terms.isEmpty();
+        if (filtering) {
+            const auto pending = deferred.keys();
+            for (auto *branch : pending) populate(branch);
+        }
         const int n = match(tree->invisibleRootItem(),terms);
         for (auto it=groups.cbegin(); it!=groups.cend(); ++it) {
             if (!it.value()->isHidden()) it.value()->setExpanded(filtering || expanded.contains(it.key()));
@@ -213,14 +256,21 @@ struct Library::Impl : QObject {
         updateActions();
     }
 
-    void rebuild(const QList<Source> &sources) {
+    void clear() {
+        const QSignalBlocker block(tree);
+        deferred.clear();
+        groups.clear();
+        tree->clear();
+        tree->entries = {};
+    }
+
+    void rebuild(QList<Source> sources) {
         if (!filtering) rememberGroups();
         const auto oldGroups = groups.keys();
         const int scroll = tree->verticalScrollBar()->value();
         const auto last = tree->entries.value(tree->indexOf(tree->currentItem()));
         tree->setUpdatesEnabled(false);
-        groups.clear();
-        tree->clear();
+        clear();
         tree->entries = sources;
         auto group = [&](QTreeWidgetItem *parent,const QString &id,const QString &text,bool open) {
             if (auto *found=groups.value(id)) return found;
@@ -231,13 +281,18 @@ struct Library::Impl : QObject {
             if (open && !oldGroups.contains(id)) expanded.insert(id);
             return item;
         };
-        const auto tx = wave(teal), rx = wave(amber), generic = wave(blue);
         for (int i=0; i<sources.size(); ++i) {
             const auto &s = sources.at(i);
             const auto key = s.device;
             const bool open = key==sources.first().device || key==sources.last().device;
             auto *root = group(tree->invisibleRootItem(),key,s.alias,open);
             auto *branch = root;
+            if (processKind(s.kind)) {
+                auto *proc = group(root,key+"/proc","进程",false);
+                proc->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+                deferred[proc].append(i);
+                continue;
+            }
             QString name = metricName(s.kind);
             QString category;
             if (networkKind(s.kind)) {
@@ -248,19 +303,15 @@ struct Library::Impl : QObject {
                 category = "分核 CPU";
                 branch = group(root,key+"/core",category,false);
                 name = s.object;
-            } else if (processKind(s.kind)) {
-                category = "进程";
-                auto *proc = group(root,key+"/proc",category,false);
-                const auto id = key+"/proc/"+QString::number(s.process.pid)+"/"+QString::number(s.process.started);
-                branch = group(proc,id,QString("%1 · %2").arg(s.object,QString::number(s.process.pid)),false);
             }
-            auto *leaf = new QTreeWidgetItem(branch,{name});
-            leaf->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
-            leaf->setIcon(0,s.kind==Kind::Tx ? tx : s.kind==Kind::Rx ? rx : generic);
-            leaf->setToolTip(0,description(s));
-            leaf->setData(0,Qt::UserRole,i);
-            leaf->setData(0,Qt::UserRole+1,category+" "+sourceName(s)+" "+s.path);
-            if (!last.device.isEmpty() && sameSource(last,s)) tree->setCurrentItem(leaf);
+            auto *item = leaf(branch,i,name,category);
+            if (!last.device.isEmpty() && sameSource(last,s)) tree->setCurrentItem(item);
+        }
+        // Populate before filter() iterates groups: expansion can insert more groups.
+        const auto pending = deferred.keys();
+        for (auto *branch : pending) {
+            const auto &source = sources.at(deferred.constFind(branch)->first());
+            if (filtering || expanded.contains(source.device+"/proc")) populate(branch,last);
         }
         filter();
         tree->verticalScrollBar()->setValue(scroll);
@@ -269,6 +320,11 @@ struct Library::Impl : QObject {
 };
 
 Library::Library(QWidget *parent) : QWidget(parent), ui_(new Impl(this)) {}
+
+void Library::releaseCatalog() {
+    ui_->selected.reset();
+    ui_->clear();
+}
 
 void Library::display(const QList<Source> &sources, const Chart *selected) {
     if (selected) ui_->selected = *selected;
@@ -605,6 +661,16 @@ struct Inspector::Impl : QObject {
         erase->setVisible(active);
         if (!active) {
             chart = {};
+            if (!entries.isEmpty()) {
+                pending = false;
+                entries = {};
+                choices = {};
+                series->clear();
+                source->clear();
+                identity->clear();
+                identity->setToolTip({});
+                source->setToolTip({});
+            }
             setValid({});
             return;
         }

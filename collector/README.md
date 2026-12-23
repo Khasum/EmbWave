@@ -1,4 +1,4 @@
-# embwave-collector · M7
+# embwave-collector · M7.1
 
 在 Linux x86_64 和 AArch64 上以前台普通用户进程运行。一次启动对应一个采集会话。读取 procfs、sysfs 和本地挂载点，无需更改业务程序。采集器不打开监听端口，不读取完整命令行、环境变量、业务报文或其他进程内存。
 
@@ -47,10 +47,10 @@ build-linux/collector/embwave-collector --count 10 | python3 tools/preview.py --
 **Windows 远程预览** 需要本机 Python 和 OpenSSH。指定已编译的 Linux 目标文件，首次连接请核对 SSH 主机指纹。可用 `--known-hosts FILE` 限定已核对的密钥文件并拒绝未知密钥。临时目录在设备 `/tmp` 下，需要可写、允许执行。命令默认采 10 帧，远程预览的 `--count` 范围为 1～3600。脚本在设备端使用 shell 临时文件，结束时尝试清理，中断后应检查是否有本会话残留。
 
 ```powershell
-python tools/preview.py --target user@device --binary dist/EmbWave-M7/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
+python tools/preview.py --target user@device --binary dist/EmbWave-M7.1/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
 ```
 
-将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M7/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M7.1/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
 
 ## M5 按需读取可执行文件路径
 
@@ -60,16 +60,34 @@ python tools/preview.py --target user@device --binary dist/EmbWave-M7/collectors
 - 采集器只对两个字段均匹配的实例读取 `/proc/<pid>/exe` 符号链接，与 `stat` 和 `status` 使用同一进程目录描述符。每条路径最多 4095 个原始字节，不打开目标文件。PID 复用后，新实例不会继承旧订阅。
 - 未订阅时省略 Protobuf 字段 `Process.exe_path`，JSONL 为 `null`。已订阅但权限不足、内核线程无映像、链接消失或路径过长时传空字符串，基础指标和进程表完整性不受影响。成功时传路径文本，保留内核附加的 ` (deleted)` 标识。非法 UTF-8 字节使用替代字符显示。路径只供辨认，不能单独作为进程身份。
 
+## M7.1 进程名单缺测诊断
+
+JSONL 和 Protobuf 在 `process_diagnostics` 中报告本帧统计。旧版缺少该对象时，具体原因未知。诊断复用现有的目录遍历、文件与链接读取结果，只增加计数和标记，不额外列出失败的 PID、路径或账号。
+
+| 计数 | 含义 |
+| --- | --- |
+| `vanished` | 枚举后访问 PID 目录或 stat 返回 ENOENT / ESRCH。进程退出、可见性变化都可能触发，不能单凭它判定退出 |
+| `denied` | 访问 PID 目录或 stat 时权限受限，返回 EACCES / EPERM |
+| `read_error` | 其他打开或读取错误，以及 stat 空读 |
+| `malformed` | stat 字段无法解析、数值超范围或 PID 不匹配 |
+| `capped` | 已达到进程行数上限，后续枚举的 PID 未再尝试读取 |
+| `duplicate` | 同一轮出现重复 PID，去重时移除的行数 |
+
+以上六项互斥，相加等于 `skipped_processes`。目录打不开、枚举中断或未找到任何 PID 且无显式跳过时，`scan_failed` 为真。全表模式未找到采集器行时，`self_missing` 为真。`--system-only` 会设置 `disabled`，此时其余诊断项均为零或假。任一标记为真或发生跳过时，`processes_complete` 为假。完全不可见的进程无法计数。
+
+元数据缺测单独统计，范围仅限保留的行。`uid_missing` 统计有效 UID 缺失，`path_missing` 统计已请求但未取得可执行文件路径的行。未请求的路径不计入。这两项均不改变名单完整性。
+
 ## 快照语义
 
-- M7 保留前 32,768 个可读取实例，超限或漏读时累计到本帧的 `skipped_processes` 并将 `processes_complete` 设为假。超限时采集器本身也可能不在表中，缺测的自身开销不能当作零。
+- M7.1 读完 Linux `CLOCK_MONOTONIC` 后紧接着读取 `CLOCK_MONOTONIC_RAW`，单位为纳秒，分别写入 `monotonic_ns` 和 `monotonic_raw_ns`。原始时钟读数仅用于诊断。若接口不可用或调用失败，后者在 JSONL 中为 `null`，在 Protobuf 中省略。只比较同一采集会话内两种时钟各自的增量，不能直接相减绝对值。调度、`elapsed_ns` 和各项速率仍使用 `CLOCK_MONOTONIC`。两次读数不完全同时，虚拟化和调度也会影响短期测量。
+- 全表模式保留前 32,768 个可读取实例，超限或漏读时累计到本帧的 `skipped_processes` 并将 `processes_complete` 设为假。超限时采集器本身也可能不在表中，缺测的自身开销不能当作零。
 - 网卡计数器仍逐帧读取。网卡地址按 Linux 路由 Netlink 的链路和地址通知刷新，网卡身份或状态变化也会强制重读，最长约 30 秒复核一次。订阅失败时逐帧查询。该套接字只接收本机内核通知，不占用 TCP 或 UDP 端口。
 
 - 每帧带版本、会话标识、序号、单调时钟纳秒、实际经过时间及配置周期。只在同一会话内做差分。过期的采样时隙跳过并计数。每帧重复主机元数据，便于独立分析。
 - 整机和分核 CPU 取八项 tick 增量之和，扣除 idle 和 iowait，guest 不重复计入。原始数组及分项比例的顺序见 [snapshot.proto](../protocol/snapshot.proto)。分核峰值由 PC 对历史窗口计算。
 - 系统已用内存采用 MemTotal 减 MemAvailable，缓存取 Cached。Swap 总量为零和字段不可用分别表示。字节数使用目标机页大小及内核报告的 KiB 换算。
 - 进程身份用设备、Boot ID、PID 和启动 tick 共同确定。Boot ID 不可用时只在本会话比较。启动后秒数可用 `uptime_sec - start_ticks / clock_ticks` 求得。CPU 仅统计自身 utime 和 stime，每个满载逻辑核为 100%。UID 为有效 UID，名称来自 comm，RSS 为内核近似值，VIRT 单列。
-- `processes_complete=false` 表示全量遍历未完成或枚举到的进程有漏读。PC 不应据此推断退出。UID 缺失不会单独使名单失效。账户的 procfs 可见性决定进程范围。相邻采样之间的短进程可能被漏掉。
+- `processes_complete=false` 表示本次名单不完整或未启用枚举。PC 不应据此推断退出。账户的 procfs 可见性决定进程范围。相邻采样之间的短进程可能被漏掉。
 - 按网卡分别返回 RX、TX、包、错误和丢弃累计量。速率为字节增量除以单调时间差。首次、接口改变或计数倒退时重建相应基准。MB/s 除数为 1,000,000，Mbit/s 除数为 125,000。SSH 流量也可能计入业务网卡，网卡吞吐量不能等同于某个进程的吞吐量。
 - 文件系统按本地类型白名单读取，避免遍历网络、FUSE、autofs 和常见伪挂载。容量使用 statvfs，已用为总块数减空闲块数，可用取非特权用户可用块数。百分比是已用除以总量，受保留块影响可与 df 不同。读取错误附原因并省略容量。缓存时间见 `filesystems_sample_ns`。不要跨绑定挂载累加。
 - `sample_us` 为读取快照耗时，不含编码、写出和 SSH。自身 CPU 和 RSS 取自同批进程表。同步发送时无额外发送队列，`dropped_snapshots` 为 0，`skipped_intervals` 单独记录调度跳过的周期。输出管道持续堵塞约 15 秒会报错退出。详见 [M3 会话协议](../docs/m3-ssh.md) 和 [M4 采样周期设置](../docs/m4-fleet.md)。

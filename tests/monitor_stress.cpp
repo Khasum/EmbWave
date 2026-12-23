@@ -7,6 +7,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -65,7 +66,32 @@ struct Population {
     }
 };
 
+QJsonObject counts(const ScanCounts &s) {
+    return {{"vanished", qint64(s.vanished)}, {"denied", qint64(s.denied)},
+            {"read_error", qint64(s.readError)}, {"malformed", qint64(s.malformed)},
+            {"capped", qint64(s.capped)}, {"duplicate", qint64(s.duplicate)},
+            {"uid_missing", qint64(s.uidMissing)}, {"path_missing", qint64(s.pathMissing)},
+            {"scan_failed", qint64(s.scanFailed)}, {"self_missing", qint64(s.selfMissing)}};
+}
+
+QJsonObject timing(const TimingStats &s) {
+    return {{"window", s.device.count}, {"device_ms", s.device.meanMs},
+            {"device_p95_ms", s.device.p95Ms}, {"device_max_ms", s.device.maxMs},
+            {"arrival_ms", s.arrival.meanMs}, {"arrival_p95_ms", s.arrival.p95Ms},
+            {"arrival_max_ms", s.arrival.maxMs}, {"span_s", s.spanSec},
+            {"clock_ppm", s.driftPpm}, {"clock_mad_ppm", s.driftMadPpm},
+            {"mono_vs_raw_ppm", s.monoVsRawPpm}, {"raw_vs_pc_ppm", s.rawVsPcPpm}};
+}
+
 struct Stats {
+    const char *device;
+    QFile *trace;
+    TimingStats latest;
+    ScanCounts reasons;
+    int missed = 0, historyRows = 0, incompleteUnknown = 0;
+    qint64 historyPoints = 0;
+    Stats(const char *id, QFile *log) : device(id), trace(log) {}
+    Stats() : Stats("A", nullptr) {}
     int n = 0, cpuSamples = 0, partial = 0, tracked = 0, sshSamples = 0;
     double cpu = 0, sshCpu = 0, samples = 0, peakMs = 0, peakRSS = 0, processes = 0;
     qint64 skipped = 0, dropped = 0, coalesced = 0;
@@ -85,8 +111,26 @@ struct Stats {
             d.cpuHistory.size() > 60000 / d.intervalMs + 1 ||
             d.processes.size() > qsizetype(d.processCount + 4096)) return false;
         ++n;
+        missed += int(d.sequence - seq - 1);
         seq = d.sequence;
-        partial += !d.processesComplete;
+        latest = d.timing;
+        const auto &health = d.processHealth;
+        reasons.add(health.current);
+        partial += !d.processesComplete && !health.disabled;
+        incompleteUnknown += !d.processesComplete && !health.available;
+        if (trace && trace->isOpen()) {
+            // Times are exact integer nanoseconds. Never log profiles, PIDs,
+            // executable paths, keys, or the remote session identifier.
+            QJsonObject frame{{"board", QString::fromLatin1(device)}, {"session", sessions},
+                {"seq", qint64(seq)}, {"device_ns", QString::number(d.deviceNs)},
+                {"pc_ns", QString::number(d.receivedNs)}, {"interval_ms", d.intervalMs},
+                {"complete", d.processesComplete}, {"skipped_processes", qint64(d.skippedProcesses)},
+                {"skipped_intervals", qint64(d.skippedIntervals)}};
+            if (d.rawNs) frame["raw_ns"] = QString::number(d.rawNs);
+            if (health.available) frame["reasons"] = counts(health.current);
+            const auto bytes = QJsonDocument(frame).toJson(QJsonDocument::Compact) + '\n';
+            if (trace->write(bytes) != bytes.size()) return false;
+        }
         if (std::isfinite(d.collectorCpu)) {
             ++cpuSamples;
             cpu += d.collectorCpu;
@@ -94,9 +138,12 @@ struct Stats {
         // Count sshd only along this collector's parent chain.
         int parent = 0;
         lastCollectors = 0;
+        historyRows = int(d.processes.size());
+        historyPoints = 0;
         maxRows = std::max(maxRows, int(d.processes.size()));
         for (const auto &p : d.processes) {
             if (p.cpuHistory.size() > 600000 / d.intervalMs + 1) return false;
+            historyPoints += p.cpuHistory.size() + p.rssHistory.size() + p.threadHistory.size();
             if (!p.exited && !p.uncertain && p.name == "embwave-collect") ++lastCollectors;
             if (!p.exited && p.pid == d.collectorPid) {
                 parent = p.parentPid;
@@ -132,6 +179,12 @@ struct Stats {
         QJsonObject obj{{"samples", n}, {"sessions", sessions}, {"partial", partial}, {"tracked", tracked},
                         {"skipped", skipped}, {"dropped", dropped}, {"coalesced", coalesced}};
         if (n) {
+            obj["missed_observations"] = missed;
+            obj["unknown_partial"] = incompleteUnknown;
+            obj["observed_reasons"] = counts(reasons);
+            obj["latest_timing"] = timing(latest);
+            obj["history_rows"] = historyRows;
+            obj["history_points"] = historyPoints;
             obj["peak_rows"] = maxRows;
             obj["peak_collectors"] = maxCollectors;
             obj["last_collectors"] = lastCollectors;
@@ -149,6 +202,11 @@ struct Stats {
 void memory(QJsonObject &row) {
 #ifdef Q_OS_WIN
     PROCESS_MEMORY_COUNTERS_EX c{};
+    DWORD handles = 0;
+    if (GetProcessHandleCount(GetCurrentProcess(), &handles)) row["handles"] = int(handles);
+    row["widgets"] = int(QApplication::allWidgets().size());
+    row["gdi"] = int(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS));
+    row["user_handles"] = int(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS));
     if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&c), sizeof(c))) {
         row["working_MiB"] = c.WorkingSetSize / 1048576.;
         row["peak_working_MiB"] = c.PeakWorkingSetSize / 1048576.;
@@ -236,13 +294,16 @@ struct Run {
 bool stability(bool dual, int seconds) {
     Population population;
     Run run;
+    QFile trace(qEnvironmentVariable("EMBWAVE_FRAME_LOG"));
+    if (!trace.fileName().isEmpty() && !trace.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        return run.fail("cannot create a new frame log");
     if (!population.start(seconds, dual)) return run.fail("process fixture");
     if (!run.start(dual, false, 1000)) return false;
     QElapsedTimer timer;
     timer.start();
     auto *primary = run.targets.first();
     const auto secondSession = run.targets.last()->device().sessionId;
-    Stats a, b;
+    Stats a("A", &trace), b("B", &trace);
     int previous = -1, cuts = 0, restores = 0, maxRecovery = 0;
     qint64 cutAt = -1, frozenAt = -1, maxGap = 0, last = 0;
     QString cutSession;
@@ -264,6 +325,8 @@ bool stability(bool dual, int seconds) {
                     {"max_recovery_ms", maxRecovery}, {"a", a.json()}};
                 if (dual) row["b"] = b.json();
                 memory(row);
+                row["window_objects"] = int(run.window->findChildren<QObject *>().size());
+                if (trace.isOpen() && !trace.flush()) return run.fail("frame log flush");
                 report(row);
             }
             if (tick >= seconds) break;
@@ -315,7 +378,10 @@ bool stability(bool dual, int seconds) {
         return run.fail("expected one collector per isolated WSL target");
     if (!run.press("connectionLog")) return false;
     auto *label = visible<QLabel>(*run.window, "collectorHealth");
-    if (!label || !label->text().contains("RSS") || label->text().contains("%11"))
+    auto *clock = visible<QLabel>(*run.window, "clockRate");
+    auto *scan = visible<QLabel>(*run.window, "processHealth");
+    if (!label || !label->text().contains("RSS") || label->text().contains("%10") ||
+        !clock || !scan || !scan->text().contains("累计缺测") || !a.latest.device.count)
         return run.fail("collector diagnostics");
     const auto dir = qEnvironmentVariable("EMBWAVE_TEST_SCREENSHOTS");
     if (!dir.isEmpty() && QDir().mkpath(dir))

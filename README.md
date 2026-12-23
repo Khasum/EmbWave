@@ -4,21 +4,21 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.1 · M7 性能与异常恢复** 支持多台 Linux 设备实时监控、进程实例跟踪、退出回看和跨设备仪表盘。打开设备的 **连接记录**，可查看采集器资源开销、快照大小和刷新质量。M7 在 WSL2 x86_64 上验证，Jetson AGX Orin 实机记录来自 M3。
+**V0.1 · M7.1 采样与进程诊断** 支持多台 Linux 设备实时监控、进程实例跟踪、退出回看和跨设备仪表盘。打开设备的 **连接记录**，可查看采集器资源开销、设备采样和 PC 到达抖动、相对钟速及进程名单缺测原因。M7.1 在 WSL2 x86_64 上验证，Jetson AGX Orin 实机记录来自 M3。
 
-[M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
+[M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 
 [M6 仪表盘指南与验证](docs/m6-dashboards.md) · [M5 进程排查与验证](docs/m5-processes.md) · [M4 多设备监控](docs/m4-fleet.md) · [M3 SSH 连接与 Orin 记录](docs/m3-ssh.md) · [采集器构建与预览](collector/README.md) · [M2 双架构验证](docs/m2-validation.md) · [快照协议](protocol/snapshot.proto)
 
 ## 连接 Linux 设备
 
-1. 启动本地试用目录下的 `dist\EmbWave-M7\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+1. 启动本地试用目录下的 `dist\EmbWave-M7.1\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
 2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
 3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
 5. 网络中断后按配置重连。使用 **连接记录** 查看当前设备的状态变化。点击 **断开连接** 结束单台采集，或从 **设备** 菜单断开全部 SSH 连接。保存的设备配置不含密码和口令，重开应用需主动连接。
 
-通过 Git 获取源码后需构建桌面端与目标架构采集器。程序会从可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector` 加载对应文件。采集器需要支持 M3 的 `--managed` 模式。查看可执行文件路径需使用 M5 采集器，且登录账户有权读取相应的 `/proc/<pid>/exe`。
+通过 Git 获取源码后需构建桌面端与目标架构采集器。程序会从可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector` 加载对应文件。采集器需要支持 M3 的 `--managed` 模式。查看可执行文件路径需使用 M5 采集器，且登录账户有权读取相应的 `/proc/<pid>/exe`。进程缺测分类和 RAW 时钟对照需要 M7.1 采集器，旧版未提供的信息显示为不可用。
 
 ## 离线演示
 
@@ -61,7 +61,7 @@ ctest --test-dir build --output-on-failure
 
 ### 生成本地试用目录
 
-按照 [Linux 构建说明](collector/README.md) 分别编译两份采集器，复制到 `build/collectors/linux-arm64/` 和 `build/collectors/linux-x86_64/`。关闭试用版后运行下列脚本。脚本核验 ELF 架构、受控模式和 M7 参数，将程序、插件、运行库和两份采集器放入 `dist\EmbWave-M7`，移除测试进程的开发工具搜索路径后尝试启动主窗口。该目录供本地验证，未包含安装程序和完整第三方许可清单。
+按照 [Linux 构建说明](collector/README.md) 分别编译两份采集器，复制到 `build/collectors/linux-arm64/` 和 `build/collectors/linux-x86_64/`。关闭试用版后运行下列脚本。脚本核验 ELF 架构、受控模式和 M7.1 诊断字段，将程序、插件、运行库和两份采集器放入 `dist\EmbWave-M7.1`，移除测试进程的开发工具搜索路径后尝试启动主窗口。该目录供本地验证，未包含安装程序和完整第三方许可清单。
 
 ```powershell
 .\packaging\stage-mingw.ps1
