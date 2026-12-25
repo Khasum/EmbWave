@@ -4,15 +4,17 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.1 · M7.1 采样与进程诊断** 支持多台 Linux 设备实时监控、进程实例跟踪、退出回看和跨设备仪表盘。打开设备的 **连接记录**，可查看采集器资源开销、设备采样和 PC 到达抖动、相对钟速及进程名单缺测原因。M7.1 在 WSL2 x86_64 上验证，Jetson AGX Orin 实机记录来自 M3。
+**V0.1.0 · M8 发布准备** 提供 Windows x64 便携包、Linux x86_64 和 ARM64 采集器、离线帮助及第三方许可清单。已在本机双 WSL2 目标上回归，并完成 Orin 短时 SSH 联调。独立干净机和真实高速板卡业务验证仍待完成。
 
-[M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
+[使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
+
+[M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 
 [M6 仪表盘指南与验证](docs/m6-dashboards.md) · [M5 进程排查与验证](docs/m5-processes.md) · [M4 多设备监控](docs/m4-fleet.md) · [M3 SSH 连接与 Orin 记录](docs/m3-ssh.md) · [采集器构建与预览](collector/README.md) · [M2 双架构验证](docs/m2-validation.md) · [快照协议](protocol/snapshot.proto)
 
 ## 连接 Linux 设备
 
-1. 启动本地试用目录下的 `dist\EmbWave-M7.1\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+1. 启动本地试用目录下的 `dist\EmbWave-0.1.0-M8-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
 2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
 3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
@@ -59,13 +61,16 @@ ctest --test-dir build --output-on-failure
 
 使用其他工具链时，请选择与编译器匹配的 Qt。设计文档中的 MSVC 2022 方案尚未在此版本验证。
 
-### 生成本地试用目录
+### 生成 Windows 便携包
 
-按照 [Linux 构建说明](collector/README.md) 分别编译两份采集器，复制到 `build/collectors/linux-arm64/` 和 `build/collectors/linux-x86_64/`。关闭试用版后运行下列脚本。脚本核验 ELF 架构、受控模式和 M7.1 诊断字段，将程序、插件、运行库和两份采集器放入 `dist\EmbWave-M7.1`，移除测试进程的开发工具搜索路径后尝试启动主窗口。该目录供本地验证，未包含安装程序和完整第三方许可清单。
+按 [M8 准备步骤](docs/m8-release.md) 用 MSYS2 UCRT64、Ninja、固定版本的 Protobuf Lite 与两份 Linux ELF 构建。脚本将收集实际 DLL 的许可材料，生成独立目录、ZIP 和同名 `.sha256` 文件。默认输出到 `dist`，重打包时可指定新的 `-OutputDir`，不会覆盖现有交付物。
 
 ```powershell
 .\packaging\stage-mingw.ps1
+.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.1.0-M8-Windows-x64.zip
 ```
+
+解压完整目录后按 **F1** 查看使用指南，**帮助 → 第三方组件** 可查依赖和许可材料。解压目录内的 `verify-portable.ps1` 会检查文件清单、完整性和离线启动。另有[可选的 Windows 沙盒验收方法](docs/m8-sandbox.md)。源代码采用 [MIT 许可证](LICENSE)，依赖保留各自的许可。
 
 ### 测试与截图
 

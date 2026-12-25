@@ -1,5 +1,6 @@
 #include "snapshot.pb.h"
 #include "live_model.h"
+#include "build_info.h"
 #include "sample_period.h"
 
 #include <QSet>
@@ -291,7 +292,7 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
         return fail("快照长度或 Protobuf 格式无效");
     const auto &host = f.host();
     const auto &self = f.collector();
-    if (f.schema_version() != 1 || self.version() != "0.1.0" ||
+    if (f.schema_version() != 1 || self.version() != clientVersion ||
         !validInterval(expectedIntervalMs) || f.interval_ms() != quint32(expectedIntervalMs))
         return fail("快照协议、采集器版本或采样周期不匹配");
     if ((expectedArch != "aarch64" && expectedArch != "x86_64") ||
@@ -387,6 +388,7 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
     d.threadCount = f.thread_count();
     d.load = QVector<double>(f.load().begin(), f.load().end());
     d.sessionId = session;
+    d.collectorVersion = QString::fromStdString(self.version());
     d.collectorPid = int(self.pid());
     d.supportsPaths = self.supports_paths();
     d.sequence = f.seq();

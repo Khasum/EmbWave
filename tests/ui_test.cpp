@@ -1,4 +1,7 @@
 #include "window.h"
+#include "build_info.h"
+#include <QAction>
+#include <QTextBrowser>
 #include "health_panel.h"
 #include "monitor.h"
 #include "widgets.h"
@@ -31,8 +34,11 @@ int main(int argc, char **argv)
         auto *metadata = label("scanMetadata");
         CHECK(reasons && metadata && reasons->isHidden() && metadata->isHidden());
         d.sequence = 1;
+        d.collectorVersion = monitor::clientVersion;
         d.processesComplete = false;
         panel.refresh(d);
+        CHECK(label("collectorHealth")->text().contains(QString("采集器 v%1").arg(d.collectorVersion)));
+        CHECK(!label("collectorHealth")->text().contains("%11"));
         CHECK(!reasons->isHidden() && reasons->text().contains("未提供") && metadata->isHidden());
         CHECK(label("clockRate")->text().contains("至少 30 秒"));
         d.processHealth.available = true;
@@ -61,6 +67,24 @@ int main(int argc, char **argv)
     window.resize(1440,860);
     window.show();
     app.processEvents();
+    {
+        auto action = [&](const char *name) { return window.findChild<QAction *>(name); };
+        CHECK(action("helpGuide") && action("helpLicense") && action("helpCompatibility") &&
+              action("helpNotices") && action("helpAbout"));
+        action("helpGuide")->trigger();
+        auto *dialog = window.findChild<QDialog *>("helpDialog");
+        CHECK(dialog && dialog->isVisible());
+        auto *text = dialog->findChild<QTextBrowser *>("helpText");
+        CHECK(text && text->toPlainText().contains("使用指南") && text->toPlainText().contains("SSH"));
+        text->anchorClicked(QUrl("compatibility.md"));
+        CHECK(text->toPlainText().contains("兼容性与限制"));
+        const auto contents = text->toPlainText();
+        text->anchorClicked(QUrl("file:///not-a-help-topic"));
+        CHECK(text->toPlainText() == contents);
+        action("helpLicense")->trigger();
+        CHECK(text->toPlainText().contains("MIT License") && text->toPlainText().contains("Khasum"));
+        dialog->close();
+    }
     auto btn = [&](const char *name){return window.findChild<QPushButton *>(name);};
     auto shot = [&](QString name) {
         app.processEvents();

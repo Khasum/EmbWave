@@ -13,6 +13,12 @@ if(NOT TARGET protobuf::protoc OR NOT TARGET protobuf::libprotobuf-lite)
         URL https://codeload.github.com/protocolbuffers/protobuf/tar.gz/refs/tags/v21.12
         URL_HASH SHA256=22fdaf641b31655d4b2297f9981fa5203b2866f8332d3c6333f6b0107bb320de)
     FetchContent_MakeAvailable(protobuf)
+    if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # Protobuf diagnostics use __FILE__ in both the static runtime and
+        # headers. Keep useful source locations without the builder's home path.
+        target_compile_options(libprotobuf-lite PUBLIC
+            "$<$<CONFIG:Release>:-ffile-prefix-map=${protobuf_SOURCE_DIR}=protobuf>")
+    endif()
 endif()
 
 set(schema "${CMAKE_CURRENT_SOURCE_DIR}/protocol/snapshot.proto")

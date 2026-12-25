@@ -1,4 +1,6 @@
 #include "window.h"
+#include "build_info.h"
+#include "help.h"
 #include "connect_dialog.h"
 #include "health_panel.h"
 #include "widgets.h"
@@ -304,7 +306,7 @@ struct Window::Impl : QObject {
         status->setTextFormat(Qt::PlainText);
         status->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bottom->addWidget(status,1);
-        bottom->addWidget(label("EmbWave   v0.1  ·  M6","muted"));
+        bottom->addWidget(label(releaseName,"muted"));
         outer->addWidget(foot);
 
         auto *file=w->menuBar()->addMenu("文件");
@@ -326,12 +328,7 @@ struct Window::Impl : QObject {
         view->addSeparator();
         view->addAction("切换深浅主题",theme,&QPushButton::click);
         view->addAction("暂停 / 继续显示",pause,&QPushButton::click);
-        auto *help=w->menuBar()->addMenu("帮助");
-        help->addAction("关于 EmbWave",w,[w]{
-            QMessageBox::information(w,"EmbWave","V0.1 · M6    自定义仪表盘\n\n通过 SSH / SFTP 临时部署采集器，各设备可独立选择网卡和采样周期。"
-                "\n保留最近 60 秒的进程数据。关注中的实例可积累 10 分钟历史。"
-                "\n演示与实机分别保存工作区。暂停仅冻结显示。\n布局保存在本机，采样历史和登录口令不写入布局。");
-        });
+        addHelpMenu(w, QFileInfo(settings.fileName()).absolutePath());
         connect(theme,&QPushButton::clicked,this,[this]{applyTheme(!dark);});
         connect(pause,&QPushButton::toggled,this,[this](bool frozen){
             pause->setText(frozen?"继续显示":"暂停显示");

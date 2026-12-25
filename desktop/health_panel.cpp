@@ -104,11 +104,11 @@ HealthPanel::HealthPanel(QWidget *parent) : QWidget(parent) {
 void HealthPanel::refresh(const Device &d) {
     collector_->setText(!d.sequence ? QStringLiteral("等待首份有效快照") :
         QString("%1  %2   ·   PID %3   ·   CPU %4   ·   RSS %5   ·   采样 %6   ·   快照 %7\n"
-                "会话累计    跳过周期 %8    丢弃快照 %9    界面合并 %10")
+                "采集器 v%11    ·    会话累计    跳过周期 %8    丢弃快照 %9    界面合并 %10")
         .arg(d.online ? "实时" : "最后收到", d.lastSample.toString("HH:mm:ss"))
         .arg(d.collectorPid).arg(number(d.collectorCpu,"%"), number(d.collectorMiB," MiB"),
                                 number(d.sampleMs," ms"), number(d.payloadBytes/1024.," KiB"))
-        .arg(d.skippedIntervals).arg(d.droppedSnapshots).arg(d.coalesced));
+        .arg(d.skippedIntervals).arg(d.droppedSnapshots).arg(d.coalesced).arg(d.collectorVersion));
     const auto &t = d.timing;
     cadence_->setText(!d.sequence ? "等待采样" :
         QString("目标 %1    ·    最近 %2 个间隔    ·    PC 连续到达累计 %3")

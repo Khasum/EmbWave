@@ -1,4 +1,5 @@
 #include "window.h"
+#include "build_info.h"
 #include "ssh_ui_helpers.h"
 
 #include <QApplication>
@@ -19,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QUuid>
 #include <cstdio>
 
 using namespace live_test;
@@ -153,6 +155,16 @@ int main(int argc, char **argv) {
           overview->accessibleDescription().contains("RX") &&
           overview->accessibleDescription().contains("B/s"));
     CHECK(capture("live-overview.png"));
+    stage = "collector diagnostics";
+    CHECK(click(window, "connectionLog"));
+    CHECK(wait(3000, [&] { return visible<QLabel>(window,"collectorHealth"); }));
+    auto *health = visible<QLabel>(window,"collectorHealth");
+    CHECK(health->text().contains(QString("采集器 v%1").arg(monitor::clientVersion)));
+    CHECK(health->text().contains(QString("PID %1").arg(firstPid)));
+    auto *reasons = visible<QLabel>(window,"scanReasons");
+    CHECK(reasons && !reasons->text().contains("未提供"));
+    health->window()->close();
+    qInfo("PASS: matching live collector version, PID and process diagnostics");
 
     stage = "process list";
     CHECK(click(window, "nav1"));
@@ -231,7 +243,10 @@ int main(int argc, char **argv) {
     const QStringList allowed{"dark","devices/size","devices/1/host","devices/1/port",
                               "devices/1/alias","devices/1/dir","devices/1/user",
                               "devices/1/interface","devices/1/reconnect","devices/1/key",
-                              "devices/1/intervalMs"};
+                              "devices/1/intervalMs","devices/1/id"};
+    // A dashboard refers to its device by a stable, non-secret UUID.
+    const auto id = saved.value("devices/1/id").toString();
+    CHECK(!QUuid(id).isNull() && QUuid(id).toString(QUuid::WithoutBraces) == id);
     int pins = 0;
     for (const auto &key : saved.allKeys()) {
         if (key.startsWith("trustedHosts/")) {
@@ -246,6 +261,8 @@ int main(int argc, char **argv) {
     CHECK(reopened.property("connectionState").toString()=="未连接");
     CHECK(!reopened.property("liveOnline").toBool() && relay.accepted == beforeStop);
     CHECK(visible<QPushButton>(reopened, "disconnectLive"));
+    saved.sync();
+    CHECK(saved.value("devices/1/id").toString() == id);
     qInfo("PASS: device profile and host trust restored without credentials");
     return 0;
 }

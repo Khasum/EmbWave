@@ -1,0 +1,6 @@
+#pragma once
+
+namespace monitor {
+inline constexpr auto clientVersion = "@PROJECT_VERSION@";
+inline constexpr auto releaseName = "EmbWave v@PROJECT_VERSION@ · @EMBWAVE_MILESTONE@";
+}

@@ -307,14 +307,50 @@ bool stability(bool dual, int seconds) {
     int previous = -1, cuts = 0, restores = 0, maxRecovery = 0;
     qint64 cutAt = -1, frozenAt = -1, maxGap = 0, last = 0;
     QString cutSession;
+    const char *lastAction = "ready";
+    qint64 actionAt = 0, lastCutAt = -1, lastRestoreAt = -1;
+    const auto mark = [&](const char *action) {
+        lastAction = action;
+        actionAt = timer.elapsed();
+    };
+    const auto press = [&](const char *key, const char *action) {
+        mark(action);
+        return run.press(key);
+    };
     while (true) {
         QTest::qWait(20);
         const qint64 elapsed = timer.elapsed();
-        maxGap = std::max(maxGap, elapsed - last);
+        const qint64 gap = elapsed - last;
+        maxGap = std::max(maxGap, gap);
         last = elapsed;
         const int tick = int(elapsed / 1000);
         if (population.load.state() != QProcess::Running) return run.fail("process fixture lost");
-        if (tick > previous + 1) return run.fail("event loop stalled or system suspended");
+        if (tick > previous + 1) {
+            // This gap is absent from the last periodic report. Keep the diagnostic
+            // on stderr so neither JSONL stream gains an extra sample.
+            const auto now = LiveModel::receiptTimeNs();
+            const auto snapshot = [now](const Device &d, const Stats &stats) {
+                QJsonObject obj{{"online", d.online}, {"seq", qint64(d.sequence)},
+                                {"observed_seq", qint64(stats.seq)},
+                                {"observed_sessions", stats.sessions}};
+                if (d.receivedNs && d.receivedNs <= now)
+                    obj["receipt_age_ms"] = (now - d.receivedNs) / 1e6;
+                return obj;
+            };
+            QJsonObject event{{"event", "event_loop_stall"}, {"phase", dual ? "soak" : "budget"},
+                              {"elapsed_ms", elapsed}, {"event_loop_gap_ms", gap},
+                              {"previous_tick_s", previous}, {"current_tick_s", tick},
+                              {"last_action", lastAction}, {"last_action_ms", actionAt},
+                              {"cuts", cuts}, {"restores", restores}, {"cut_pending", cutAt >= 0},
+                              {"a", snapshot(primary->device(), a)}};
+            if (dual) event["b"] = snapshot(run.targets.last()->device(), b);
+            if (lastCutAt >= 0) event["last_cut_ms"] = lastCutAt;
+            if (lastRestoreAt >= 0) event["last_restore_ms"] = lastRestoreAt;
+            const auto bytes = QJsonDocument(event).toJson(QJsonDocument::Compact);
+            std::fprintf(stderr, "%s\n", bytes.constData());
+            std::fflush(stderr);
+            return run.fail("event loop stalled or system suspended");
+        }
         if (tick != previous) {
             previous = tick;
             if (tick % 10 == 0 || tick >= seconds) {
@@ -332,27 +368,29 @@ bool stability(bool dual, int seconds) {
             if (tick >= seconds) break;
             if (dual) {
                 switch (tick % 60) {
-                case 2: if (!run.press("nav1")) return false; break;
-                case 6: if (!run.press("pause")) return false;
+                case 2: if (!press("nav1", "processes")) return false; break;
+                case 6: if (!press("pause", "pause")) return false;
                     frozenAt = run.window->property("liveSeq").toLongLong();
                     break;
                 case 9:
                     if (run.window->property("liveSeq").toLongLong() != frozenAt ||
-                        qint64(primary->device().sequence) <= frozenAt || !run.press("pause"))
+                        qint64(primary->device().sequence) <= frozenAt || !press("pause", "resume"))
                         return run.fail("pause/resume");
                     break;
-                case 12: if (!run.press("nav2") || !run.press("editDashboard")) return false; break;
-                case 17: if (!run.press("dashboardCancel")) return false; break;
+                case 12: if (!press("nav2", "dashboard") || !press("editDashboard", "edit")) return false; break;
+                case 17: if (!press("dashboardCancel", "cancel_edit")) return false; break;
                 case 22:
                     if (tick + 15 < seconds && tick % 600 == 22) {
                         cutAt = elapsed;
                         cutSession = primary->device().sessionId;
+                        mark("cut_a");
+                        lastCutAt = actionAt;
                         run.relay.cut();
                         ++cuts;
                     }
                     break;
-                case 37: if (!run.press("device1")) return false; break;
-                case 43: if (!run.press("device0") || !run.press("nav0")) return false; break;
+                case 37: if (!press("device1", "select_b")) return false; break;
+                case 43: if (!press("device0", "select_a") || !press("nav0", "overview")) return false; break;
                 }
             }
         }
@@ -368,6 +406,7 @@ bool stability(bool dual, int seconds) {
             if (d.online && d.sessionId != cutSession) {
                 maxRecovery = std::max(maxRecovery, int(elapsed - cutAt));
                 ++restores;
+                lastRestoreAt = elapsed;
                 cutAt = -1;
             }
         } else if (!d.online) return run.fail("unexpected disconnect");

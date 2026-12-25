@@ -47,10 +47,10 @@ build-linux/collector/embwave-collector --count 10 | python3 tools/preview.py --
 **Windows 远程预览** 需要本机 Python 和 OpenSSH。指定已编译的 Linux 目标文件，首次连接请核对 SSH 主机指纹。可用 `--known-hosts FILE` 限定已核对的密钥文件并拒绝未知密钥。临时目录在设备 `/tmp` 下，需要可写、允许执行。命令默认采 10 帧，远程预览的 `--count` 范围为 1～3600。脚本在设备端使用 shell 临时文件，结束时尝试清理，中断后应检查是否有本会话残留。
 
 ```powershell
-python tools/preview.py --target user@device --binary dist/EmbWave-M7.1/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
+python tools/preview.py --target user@device --binary dist/EmbWave-0.1.0-M8-Windows-x64/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
 ```
 
-将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-M7.1/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-0.1.0-M8-Windows-x64/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
 
 ## M5 按需读取可执行文件路径
 

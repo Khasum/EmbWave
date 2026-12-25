@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(EmbWave VERSION 0.1.0 LANGUAGES CXX)
+set(EMBWAVE_MILESTONE "M8")
 include(CTest)
 
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
@@ -39,6 +40,10 @@ else()
     set(SSH2_TARGET Libssh2::libssh2)
 endif()
 include(cmake/Snapshot.cmake)
+configure_file(desktop/build_info.h.in build_info.h @ONLY)
+foreach(doc IN ITEMS LICENSE docs/user-guide.md docs/compatibility.md)
+    configure_file("${doc}" "${CMAKE_CURRENT_BINARY_DIR}/${doc}" COPYONLY)
+endforeach()
 if(MSVC)
     add_compile_options(/utf-8 /permissive- /W4)
 else()
@@ -53,6 +58,7 @@ target_include_directories(live_source PUBLIC desktop)
 target_link_libraries(live_source PUBLIC Qt6::Core embwave_protocol)
 
 add_library(monitor_ui STATIC
+    desktop/help.cpp
     desktop/health_panel.cpp
     desktop/session.cpp
     desktop/ssh_transport.cpp
@@ -71,6 +77,24 @@ if(WIN32)
 endif()
 add_executable(EmbWave WIN32 desktop/main.cpp)
 target_link_libraries(EmbWave PRIVATE monitor_ui)
+if(WIN32)
+    enable_language(RC)
+    configure_file(desktop/windows.rc.in windows.rc @ONLY)
+    configure_file(desktop/embwave.ico embwave.ico COPYONLY)
+    if(MINGW)
+        # windres passes absolute Unicode paths through the ANSI code page.
+        # The generated resource and its icon live in the same directory.
+        add_custom_command(OUTPUT embwave-res.o
+            COMMAND "${CMAKE_RC_COMPILER}" -O coff -i windows.rc -o embwave-res.o
+            DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/windows.rc" "${CMAKE_CURRENT_BINARY_DIR}/embwave.ico"
+            VERBATIM)
+        target_sources(EmbWave PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/embwave-res.o")
+    else()
+        set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/windows.rc" PROPERTIES
+            OBJECT_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/embwave.ico")
+        target_sources(EmbWave PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/windows.rc")
+    endif()
+endif()
 
 if(BUILD_TESTING)
     add_executable(live_model_test tests/live_model_test.cpp)

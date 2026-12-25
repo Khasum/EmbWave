@@ -178,6 +178,7 @@ struct Device {
     QStringList coreNames;
     QVector<double> coreCurrent;
     QHash<QString, QVector<double>> coreHistories;
+    QString collectorVersion;
     int collectorPid = 0, intervalMs = 1000;
     quint64 sequence = 0;
     double sampleMs = 0;
