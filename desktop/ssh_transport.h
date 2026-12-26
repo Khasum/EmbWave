@@ -14,15 +14,19 @@ struct SshConfig {
     QByteArray password;
     int intervalMs = 1000;
     bool systemOnly = false; // Resource baseline without process enumeration.
+    // Nonzero only on a dedicated, user-initiated Watch session.
+    int watchPid = 0;
+    qint64 watchStart = 0;
+    QString watchBoot;
 };
 
 struct SshCallbacks {
     std::function<bool()> cancelled;
     std::function<void(QString)> stage;
     std::function<void()> launching;
-    // A complete, unprefixed protobuf message and canonical Linux architecture.
+    // A complete, unprefixed Snapshot (Watch uses JSON) and Linux architecture.
     std::function<bool(QByteArray, QString)> frame;
-    // Optional, capability-gated subscription update. Empty means no change.
+    // Optional subscription update (PATHS or Watch SET). Empty means no change.
     std::function<QByteArray()> pathUpdate;
     // A live stream has failed. Cleanup can still take up to 1.5 seconds.
     std::function<void(const QString&)> streamLost;

@@ -1,5 +1,6 @@
 // Accelerated model test. Each call submits one 1 Hz sample, without sleeping.
 // Logical device clocks include additional injected outages and boot resets.
+#include "build_info.h"
 #include "snapshot.pb.h"
 #include "live_model.h"
 
@@ -92,7 +93,7 @@ struct Board {
 
         auto *self = f.mutable_collector();
         self->set_pid(42);
-        self->set_version("0.1.0");
+        self->set_version(monitor::clientVersion);
         self->set_sample_us(1000);
         self->set_rss_bytes(4 << 20);
         if (seq > 1) self->set_cpu_pct(1);

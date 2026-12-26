@@ -323,6 +323,7 @@ struct ProcessPage::Impl : QObject {
     QWidget *right = new QWidget;
     QPushButton *copy = new QPushButton("复制"), *pin = new QPushButton("固定");
     QPushButton *copyPath = new QPushButton("复制路径");
+    QPushButton *watch = new QPushButton("变量波形");
     QPushButton *add = new QPushButton("＋ 添加到仪表盘"), *options = new QPushButton("▾");
     QPushButton *allEvents = new QPushButton("全部事件  ›");
     Trend *cpu = new Trend, *rss = new Trend, *threads = new Trend;
@@ -470,6 +471,15 @@ struct ProcessPage::Impl : QObject {
         window->setToolTip("选中或固定后开始延长历史，缺测区间留空。退出回看的零点是最后一次采样。");
         foot->addWidget(window);
         foot->addStretch();
+        watch->setObjectName("processWatch");
+        watch->setToolTip("观察已授权进程的静态变量 · 只读 · 需要 DWARF 调试信息");
+        foot->addWidget(watch);
+        connect(watch,&QPushButton::clicked,this,[this]{
+            const int i=model.find(target());
+            if (i<0 || !page->watchProcess || !model.online) return;
+            const auto p=model.rows.at(i);
+            if (!p.exited && !p.uncertain) page->watchProcess(device,p);
+        });
         add->setObjectName("processAdd");
         options->setObjectName("processAddOptions");
         options->setMenu(destinations);
@@ -529,11 +539,16 @@ struct ProcessPage::Impl : QObject {
         connect(table,&QTableView::customContextMenuRequested,this,[this](QPoint point){
             const auto idx=table->indexAt(point);
             if (!idx.isValid()) return;
-            const auto text=processText(proxy.at(proxy.mapToSource(idx).row()),model);
+            const auto p=proxy.at(proxy.mapToSource(idx).row());
+            const auto text=processText(p,model);
+            const int source=device;
             QMenu menu(table);
+            auto *observe=page->watchProcess ? menu.addAction("变量波形…") : nullptr;
+            if (observe) observe->setEnabled(model.online && !p.exited && !p.uncertain);
             auto *action=menu.addAction("复制进程信息");
-            if (menu.exec(table->viewport()->mapToGlobal(point))==action)
-                QApplication::clipboard()->setText(text);
+            auto *picked=menu.exec(table->viewport()->mapToGlobal(point));
+            if (picked==action) QApplication::clipboard()->setText(text);
+            if (observe && picked==observe && page->watchProcess) page->watchProcess(source,p);
         });
     }
 
@@ -587,6 +602,8 @@ struct ProcessPage::Impl : QObject {
         copyPath->setVisible(i>=0 && !model.rows.at(i).path.isEmpty());
         const bool live = i>=0 && model.online && !model.rows.at(i).exited && !model.rows.at(i).uncertain;
         add->setEnabled(live);
+        watch->setVisible(bool(page->watchProcess));
+        watch->setEnabled(live);
         options->setEnabled(live);
         window->setEnabled(i>=0);
         name->setProperty("started",id.started);

@@ -54,7 +54,8 @@ foreach ($arch in 'linux-arm64','linux-x86_64') {
     if ($elf.Length -lt 64 -or [BitConverter]::ToUInt32($elf,0) -ne 0x464c457f -or
             $elf[4] -ne 2 -or $elf[5] -ne 1 -or [BitConverter]::ToUInt16($elf,18) -ne $machine -or
             !$strings.Contains("embwave-collector $($program.VersionInfo.FileVersion)`0") -or
-            !$strings.Contains('--managed') -or !$strings.Contains('process_diagnostics') -or
+            !$strings.Contains('--managed') -or !$strings.Contains("--watch"+[char]0) -or
+            !$strings.Contains('--watch-run') -or !$strings.Contains('process_diagnostics') -or
             !$strings.Contains('monotonic_raw_ns')) { throw "Wrong architecture or incompatible collector in $source" }
     $folder = Join-Path $dest "collectors\$arch"
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
@@ -89,7 +90,7 @@ while ($pending.Count -gt 0) {
 Set-Content -LiteralPath (Join-Path $dest 'qt.conf') -Value "[Paths]$([Environment]::NewLine)Plugins=." -Encoding ascii
 
 & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Stage $dest -BuildDir $BuildDir
-foreach ($name in 'LICENSE', 'docs/user-guide.md', 'docs/compatibility.md') {
+foreach ($name in 'LICENSE', 'docs/user-guide.md', 'docs/compatibility.md', 'examples/watch_signals.cpp') {
     $file = Join-Path $dest $name
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $file

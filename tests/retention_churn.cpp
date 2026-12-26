@@ -1,6 +1,7 @@
 // Reproduce the active and retired process population of the WSL churn
 // workload without keeping a Qt event loop, SSH, or a wall clock running.
 #include "live_model.h"
+#include "build_info.h"
 #include "snapshot.pb.h"
 
 #include <QElapsedTimer>
@@ -29,7 +30,7 @@ Frame seed() {
     host->set_boot_id("boot");
     host->set_clock_ticks(100);
     host->set_page_size(4096);
-    f.mutable_collector()->set_version("0.1.0");
+    f.mutable_collector()->set_version(monitor::clientVersion);
     f.mutable_collector()->set_pid(1);
     f.mutable_collector()->set_sample_us(2000);
     f.mutable_collector()->set_rss_bytes(4096);

@@ -1,3 +1,4 @@
+#include "build_info.h"
 #include "snapshot.pb.h"
 #include "live_model.h"
 
@@ -86,7 +87,7 @@ Frame frame(int seq, int t, const char *session = "A", const char *boot = "boot1
 
     auto *self = f.mutable_collector();
     self->set_pid(42);
-    self->set_version("0.1.0");
+    self->set_version(monitor::clientVersion);
     self->set_sample_us(1750);
     self->set_skipped_intervals(4);
     self->set_dropped_snapshots(2);

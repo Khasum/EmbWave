@@ -126,7 +126,7 @@ void addHelpMenu(QMainWindow *window, const QString &settingsDirectory) {
     menu->addAction("关于 EmbWave",window,[window] {
         QMessageBox about(QMessageBox::NoIcon,"关于 EmbWave",releaseName,QMessageBox::Ok,window);
         about.setIconPixmap(window->windowIcon().pixmap(56,56));
-        about.setInformativeText(QString("嵌入式 Linux 设备监控\n\nQt %1    ·    libssh2 %2\n"
+        about.setInformativeText(QString("嵌入式 Linux 设备监控与只读变量波形\n\nQt %1    ·    libssh2 %2\n"
             "Linux x86_64 / ARM64    ·    快照协议 v1\n\n© 2026 Khasum    ·    MIT License\n"
             "第三方组件的许可条款见帮助菜单。").arg(qVersion(), libssh2_version(0)));
         about.exec();

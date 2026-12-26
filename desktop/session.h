@@ -7,6 +7,8 @@
 #include <QTimer>
 #include <QThread>
 
+class QWidget;
+
 namespace monitor {
 
 struct Profile {
@@ -34,6 +36,7 @@ public:
     void setInterface(const QString &name);
     void setInterval(int ms);
     void setTracked(const QSet<ProcessKey> &keys);
+    void openWatch(QWidget *parent,const Process &target);
     bool active() const { return thread_ || retry_.isActive() || verifying_; }
     bool canSetInterval() const { return !active() || (thread_ && !stopping_ && visible_.online); }
     const Device& device() const { return visible_; }

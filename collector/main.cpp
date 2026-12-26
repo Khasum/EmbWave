@@ -1,4 +1,6 @@
 #include "sampler.h"
+#include "watch.h"
+#include "watch_launch.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -19,7 +21,7 @@ namespace {
 using namespace embwave;
 volatile sig_atomic_t stopping = 0;
 
-void stop(int) { stopping = 1; }
+void stop(int signal) { stopping = signal; }
 
 void handleSignals() {
     struct sigaction action{};
@@ -35,6 +37,10 @@ void handleSignals() {
 constexpr char help[] =
     "Usage: embwave-collector [--format jsonl|protobuf] [--count N] [--interval-ms N]\n"
     "                         [--managed] [--system-only]\n"
+    "       embwave-collector --watch PID START_TICKS BOOT_ID\n"
+    "       embwave-collector --watch-run PROGRAM [ARG ...]\n"
+    "  --watch-run: local opt-in, let same-UID Watch clients observe this child only.\n"
+    "  Watch: managed read-only stream of length-prefixed JSON. SET REV MS [ID ...]\n"
     "  Default: one JSON line. --count 0 runs until stopped or output closes.\n"
     "  Interval: 500..5000 ms (default 1000). The first sample establishes baselines.\n"
     "  --managed: exit on stdin EOF, STOP, or 15 s without a PING line.\n"
@@ -79,37 +85,49 @@ PathTargets parsePaths(std::string_view args) {
 class Control {
     static constexpr uint64_t lease = 15000000000ULL;
     uint64_t expires_ = 0;
+    int input_,output_;
     std::string line_;
+    watch::Reader *watch_ = nullptr;
     PathTargets paths_;
     bool readCommands() {
         char bytes[128];
-        const auto n = read(STDIN_FILENO, bytes, sizeof bytes);
+        const auto n = read(input_, bytes, sizeof bytes);
         if (n <= 0) return n < 0 && errno == EINTR;
         for (ssize_t i = 0; i < n; ++i) {
             if (bytes[i] == '\n') {
                 if (line_ == "STOP") return false;
                 if (line_ == "PING") expires_ = monotonicNs() + lease;
-                else if (line_.compare(0, 5, "PATHS") == 0)
+                else if (watch_) {
+                    if (line_.compare(0,4,"SET ")!=0)
+                        throw watch::Error("command","变量观察只接受 SET、PING 和 STOP");
+                    watch_->select(std::string_view(line_).substr(4));
+                } else if (line_.compare(0, 5, "PATHS") == 0)
                     paths_ = parsePaths(std::string_view(line_).substr(5));
                 else throw std::runtime_error("invalid control command");
                 line_.clear();
             } else {
-                if (line_.size() >= maxCommand) throw std::runtime_error("control command too long");
+                if (line_.size() >= maxCommand) {
+                    if (watch_) throw watch::Error("command","订阅指令过长");
+                    throw std::runtime_error("control command too long");
+                }
                 line_ += bytes[i];
             }
         }
         return true;
     }
 public:
-    explicit Control(bool managed) : expires_(managed ? monotonicNs() + lease : 0) {}
+    explicit Control(bool managed,int fd=-1) : expires_(managed ? monotonicNs() + lease : 0),
+        input_(fd<0 ? STDIN_FILENO : fd),output_(fd<0 ? STDOUT_FILENO : fd) {}
+    void watchReader(watch::Reader *reader) { watch_ = reader; }
     const PathTargets& paths() const { return paths_; }
     bool waitUntil(uint64_t deadline, bool writable = false) {
+        const auto initial = watch_ ? watch_->revision() : 0;
         while (!stopping) {
             const auto now = monotonicNs();
             if (expires_ && now >= expires_) throw std::runtime_error("heartbeat timeout");
             if (now >= deadline) return true;
-            pollfd fds[]{{STDOUT_FILENO, short(writable ? POLLOUT : 0), 0},
-                         {expires_ ? STDIN_FILENO : -1, POLLIN, 0}};
+            pollfd fds[]{{output_, short(writable ? POLLOUT : 0), 0},
+                         {expires_ ? input_ : -1, POLLIN, 0}};
             const auto end = expires_ ? std::min(deadline, expires_) : deadline;
             const int ready = poll(fds, 2, static_cast<int>((end - now + 999999) / 1000000));
             if (ready < 0 && errno != EINTR) throw std::runtime_error("channel poll failed");
@@ -117,6 +135,7 @@ public:
             if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) return false;
             if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return false;
             if ((fds[1].revents & POLLIN) && !readCommands()) return false;
+            if (!writable && watch_ && watch_->revision()!=initial) return true;
             if (fds[0].revents & POLLOUT) return true;
         }
         return false;
@@ -124,20 +143,20 @@ public:
 };
 
 class Output {
-    int flags_ = fcntl(STDOUT_FILENO, F_GETFL);
+    int fd_, flags_;
 public:
-    Output() {
-        if (flags_ < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags_ | O_NONBLOCK) < 0)
+    explicit Output(int fd=-1) : fd_(fd<0 ? STDOUT_FILENO : fd), flags_(fcntl(fd_,F_GETFL)) {
+        if (flags_ < 0 || fcntl(fd_, F_SETFL, flags_ | O_NONBLOCK) < 0)
             throw std::runtime_error("cannot initialize stdout");
     }
-    ~Output() { fcntl(STDOUT_FILENO, F_SETFL, flags_); }
+    ~Output() { fcntl(fd_, F_SETFL, flags_); }
     bool send(std::string_view frame, Control& control) const {
         const auto deadline = monotonicNs() + 15000000000ULL;
         while (!frame.empty() && !stopping) {
             // A trickling reader can repeatedly wake poll and make partial
             // progress. The time budget is for the whole frame.
             if (monotonicNs() >= deadline) throw std::runtime_error("output timeout after 15s");
-            const auto n = write(STDOUT_FILENO, frame.data(), frame.size());
+            const auto n = write(fd_, frame.data(), frame.size());
             if (n > 0) {
                 frame.remove_prefix(static_cast<size_t>(n));
                 continue;
@@ -154,7 +173,42 @@ public:
     }
 };
 
+int serveWatch(int pid,std::string_view ticks,std::string_view boot,int channel) {
+    Output out(channel);
+    Control control(true,channel);
+    try {
+        watch::Reader reader(pid,ticks,boot);
+        control.watchReader(&reader);
+        if (!out.send(reader.catalogFrame(),control)) return 0;
+        uint64_t next=monotonicNs();
+        while (control.waitUntil(next)) {
+            const auto rev=reader.revision();
+            if (!out.send(reader.sample(),control)) break;
+            const auto now=monotonicNs();
+            const auto period=reader.periodNs();
+            if (rev!=reader.revision()) next=now;
+            else if (next>now) next=now+period;
+            else next+=((now-next)/period+1)*period;
+        }
+        return 0;
+    } catch (const watch::Error &e) {
+        control.watchReader(nullptr);
+        out.send(watch::failure(e),control);
+        return 1;
+    }
+}
+
 int run(int argc, char** argv) {
+    if (argc>=3 && std::string_view(argv[1])=="--watch-run")
+        return watch::launch(argv+2,serveWatch,stopping,handleSignals);
+    if (argc==5 && std::string_view(argv[1])=="--watch") {
+        if (isatty(STDOUT_FILENO)) throw std::invalid_argument("watch requires a pipe");
+        const auto pid=number(argv[2]);
+        if (!pid || pid>INT32_MAX) throw std::invalid_argument("invalid PID");
+        handleSignals();
+        const int result=watch::relay(int(pid),argv[3],argv[4],stopping);
+        return result<0 ? serveWatch(int(pid),argv[3],argv[4],-1) : result;
+    }
     uint32_t interval_ms = 1000, count = 1;
     Format format = Format::JsonLines;
     bool managed = false, system_only = false;

@@ -71,6 +71,16 @@ int main(int argc, char** argv) {
     CHECK(full.directory != baseline.directory);
     CHECK(baseline.command.contains("--managed --system-only"));
     CHECK(!baseline.command.contains(config.password));
+    auto watch=config;
+    watch.systemOnly=false;
+    watch.watchPid=1234;
+    watch.watchStart=45678;
+    watch.watchBoot="01234567-89ab-cdef-0123-456789abcdef";
+    CHECK(deployment(watch).command.contains("--watch 1234 45678 01234567-89ab-cdef-0123-456789abcdef\n"));
+    watch.watchBoot+="\n";
+    CHECK(runSsh(watch,callbacks).code==SshResult::Fatal && !stages);
+    watch.watchBoot="not-a-boot-id";
+    CHECK(runSsh(watch,callbacks).code==SshResult::Fatal && !stages);
 
     for (const auto status : {71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 126, 127, 2}) {
         auto result = remoteFailure(status, config.password, false);

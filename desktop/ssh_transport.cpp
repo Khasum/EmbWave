@@ -43,9 +43,19 @@ struct SshLibrary {
 // directory until the foreground collector (or pre-launch timeout) exits.
 // Anchor file operations to its working directory, and refuse to clean a
 // replacement directory or recurse into unexpected files.
-QByteArray launchCommand(const QByteArray& directory, int intervalMs, bool systemOnly) {
-    if (!validInterval(intervalMs))
+QByteArray launchCommand(const QByteArray& directory, const SshConfig &config) {
+    if (!validInterval(config.intervalMs))
         fail(SshResult::Fatal, "采样周期须为 500 ms、1 s、2 s 或 5 s");
+    auto arguments = "--format protobuf --interval-ms " + QByteArray::number(config.intervalMs) +
+                     " --count 0 --managed" + (config.systemOnly ? " --system-only" : "");
+    if (config.watchPid) {
+        static const QRegularExpression uuid(R"(\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z)");
+        if (config.watchPid<1 || config.watchStart<0 || config.systemOnly ||
+            !uuid.match(config.watchBoot).hasMatch())
+            fail(SshResult::Fatal, "缺少有效的 Linux 启动标识或进程实例信息");
+        arguments = "--watch " + QByteArray::number(config.watchPid) + ' ' +
+                    QByteArray::number(config.watchStart) + ' ' + config.watchBoot.toLatin1();
+    }
     auto body = QByteArrayLiteral(R"SH(
 umask 077
 export LC_ALL=C
@@ -70,10 +80,9 @@ hash=$(sha256sum < "$f") || exit 76
 set -- $hash
 [ "$start" = "START $1" ] || exit 77
 chmod 700 -- "$f" || exit 78
-"$f" --format protobuf --interval-ms %2 --count 0 --managed%3
+"$f" %2
 )SH");
-    body.replace("%3", systemOnly ? " --system-only" : "");
-    body.replace("%2", QByteArray::number(intervalMs));
+    body.replace("%2", arguments);
     body.replace("%1", directory);
     body.replace("'", "'\\''");
     return "sh -c '" + body + "'";
@@ -95,7 +104,7 @@ namespace ssh_detail {
 
 Deployment deployment(const SshConfig& config) {
     const auto directory = deploymentPath(config.remoteDir);
-    return {directory, launchCommand(directory, config.intervalMs, config.systemOnly)};
+    return {directory, launchCommand(directory, config)};
 }
 
 SshResult sftpFailure(unsigned long status, const QString& fallback) {
@@ -450,6 +459,7 @@ class Attempt {
         stage("校验并启动采集器 · " + arch, 5000);
         if (callbacks_.launching) callbacks_.launching();
         send("START " + hash + "\n");
+        if (config_.watchPid) stage("解析进程变量",15000);
     }
 
     void stream(const QString& arch) {
@@ -472,7 +482,7 @@ class Attempt {
                 check();
                 if (!callbacks_.frame(std::move(frame), arch))
                     fail(SshResult::Fatal, "采集快照校验失败，请检查协议版本和设备身份");
-                stage_ = QStringLiteral("接收采集快照");
+                stage_ = config_.watchPid ? QStringLiteral("接收变量波形") : QStringLiteral("接收采集快照");
                 deadline_.setRemainingTime(std::max(6000, config_.intervalMs * 2 + 1000));
             }
         }

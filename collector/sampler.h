@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string_view>
+
 #include "mounts.h"
 #include "process.h"
 #include "system.h"
@@ -44,5 +46,6 @@ private:
 enum class Format { JsonLines, Protobuf };
 inline constexpr size_t max_frame_bytes = 16 * 1024 * 1024;
 std::string encode(const Snapshot& snapshot, Format format);
+std::string jsonString(std::string_view value);
 
 } // namespace embwave

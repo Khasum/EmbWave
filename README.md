@@ -1,10 +1,12 @@
 # EmbWave
 
-A Windows desktop monitor for embedded Linux devices with SSH deployment, live system and process metrics, and cross-device dashboards.
+A Windows desktop monitor for embedded Linux devices with SSH deployment, live system and process metrics, cross-device dashboards, and read-only waveforms for C/C++ variables.
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.1.0 · M8 发布准备** 提供 Windows x64 便携包、Linux x86_64 和 ARM64 采集器、离线帮助及第三方许可清单。已在本机双 WSL2 目标上回归，并完成 Orin 短时 SSH 联调。独立干净机和真实高速板卡业务验证仍待完成。
+**V0.2.0 · M9 变量波形** 在进程管理中右键获准调试的业务进程，选择 **变量波形**。从主程序内嵌的 DWARF 4/5 发现数值项，运行中勾选最多 8 路，支持独立设置周期、分轨、共轴叠加、暂停和游标。无需改动业务源码。目标需保留相应调试信息并允许读取。详见 [M9 试用与实测](docs/m9-watch.md)。
+
+![Windows 通过 SSH 观察 WSL2 运行中 C++ 进程的正弦、三角和门控变量](docs/m9/watch.png)
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
@@ -14,13 +16,13 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 ## 连接 Linux 设备
 
-1. 启动本地试用目录下的 `dist\EmbWave-0.1.0-M8-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+1. 启动本地试用目录下的 `dist\EmbWave-0.2.0-M9-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
 2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
 3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
 5. 网络中断后按配置重连。使用 **连接记录** 查看当前设备的状态变化。点击 **断开连接** 结束单台采集，或从 **设备** 菜单断开全部 SSH 连接。保存的设备配置不含密码和口令，重开应用需主动连接。
 
-通过 Git 获取源码后需构建桌面端与目标架构采集器。程序会从可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector` 加载对应文件。采集器需要支持 M3 的 `--managed` 模式。查看可执行文件路径需使用 M5 采集器，且登录账户有权读取相应的 `/proc/<pid>/exe`。进程缺测分类和 RAW 时钟对照需要 M7.1 采集器，旧版未提供的信息显示为不可用。
+通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M9 使用版本 0.2.0，常规监控走快照协议 v1，波形使用独立只读通道。请勿混用旧版二进制。
 
 ## 离线演示
 
@@ -63,11 +65,11 @@ ctest --test-dir build --output-on-failure
 
 ### 生成 Windows 便携包
 
-按 [M8 准备步骤](docs/m8-release.md) 用 MSYS2 UCRT64、Ninja、固定版本的 Protobuf Lite 与两份 Linux ELF 构建。脚本将收集实际 DLL 的许可材料，生成独立目录、ZIP 和同名 `.sha256` 文件。默认输出到 `dist`，重打包时可指定新的 `-OutputDir`，不会覆盖现有交付物。
+使用本版源码，按 [M8 构建环境说明](docs/m8-release.md) 用 MSYS2 UCRT64、Ninja、固定版本的 Protobuf Lite 与两份 Linux ELF 构建。脚本将收集实际 DLL 的许可材料，生成独立目录、ZIP 和同名 `.sha256` 文件。默认输出到 `dist`，重打包时可指定新的 `-OutputDir`，不会覆盖现有交付物。
 
 ```powershell
 .\packaging\stage-mingw.ps1
-.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.1.0-M8-Windows-x64.zip
+.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.2.0-M9-Windows-x64.zip
 ```
 
 解压完整目录后按 **F1** 查看使用指南，**帮助 → 第三方组件** 可查依赖和许可材料。解压目录内的 `verify-portable.ps1` 会检查文件清单、完整性和离线启动。另有[可选的 Windows 沙盒验收方法](docs/m8-sandbox.md)。源代码采用 [MIT 许可证](LICENSE)，依赖保留各自的许可。
@@ -95,10 +97,11 @@ ctest --test-dir build -R ui_smoke --output-on-failure
 | [desktop/ssh_transport.cpp](desktop/ssh_transport.cpp) 与 [session.cpp](desktop/session.cpp) | SSH 认证、SFTP、部署、心跳和断线重连 |
 | [desktop/live_model.cpp](desktop/live_model.cpp) | Protobuf 校验、实机快照、缺测处理与进程实例历史 |
 | [desktop/overview.cpp](desktop/overview.cpp)、[process_page.cpp](desktop/process_page.cpp)、[dashboard_page.cpp](desktop/dashboard_page.cpp) | 三个页面及交互 |
+| [变量目录](collector/watch_catalog.cpp)、[读数](collector/watch.cpp)、[窗口](desktop/watch_dialog.cpp)、[波形](desktop/watch_chart.cpp) | ELF/DWARF、进程实例校验、动态订阅与绘制 |
 | [desktop/trend.cpp](desktop/trend.cpp) | QPainter 趋势图、游标与缺测处理 |
 | [dashboard_model.cpp](desktop/dashboard_model.cpp)、[dashboard_canvas.cpp](desktop/dashboard_canvas.cpp)、[dashboard_editor.cpp](desktop/dashboard_editor.cpp) | 指标与布局模型、版本化 JSON、网格画布、指标树和属性面板 |
 | [collector](collector) 与 [protocol](protocol) | Linux 原生采样、差分、序列化与快照协议 |
 | [tools/preview.py](tools/preview.py) | 标准输入或单次 SSH 预览 |
 | [tests](tests) 与 [packaging](packaging) | 自动化验证和 Windows 本地运行目录生成 |
 
-M7 将加速回放、双目标持续运行和业务负载测量分开记录。WSL2 结果不能推算真实板卡的 CSI、DMA 或物理网卡扰动。变量 Watch 及高频示波器仍属于后续规划。详细范围见 [V0.1 设计说明书](docs/v0.1.md)。
+M7 将加速回放、双目标持续运行和业务负载测量分开记录。WSL2 结果不能推算真实板卡的 CSI、DMA 或物理网卡扰动。M9 的变量观察面向低频状态和计数器，采样周期最低 10 ms。原始范围见 [V0.1 设计说明书](docs/v0.1.md)。

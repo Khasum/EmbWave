@@ -186,6 +186,12 @@ void counters(Message& out, const NetCounters& c) {
 
 } // namespace
 
+std::string jsonString(std::string_view value) {
+    std::string out;
+    appendText(out, value, true);
+    return out;
+}
+
 std::string encode(const Snapshot& s, Format format) {
     const bool json = format == Format::JsonLines;
     const auto rows = std::min(s.tasks.processes.size(), ProcessSampler::max_processes);

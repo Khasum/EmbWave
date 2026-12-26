@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EmbWave VERSION 0.1.0 LANGUAGES CXX)
-set(EMBWAVE_MILESTONE "M8")
+project(EmbWave VERSION 0.2.0 LANGUAGES CXX)
+set(EMBWAVE_MILESTONE "M9")
 include(CTest)
 
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
@@ -64,6 +64,8 @@ add_library(monitor_ui STATIC
     desktop/ssh_transport.cpp
     desktop/connect_dialog.cpp
     desktop/trend.cpp
+    desktop/watch_chart.cpp
+    desktop/watch_dialog.cpp
     desktop/overview.cpp
     desktop/process_page.cpp
     desktop/dashboard_model.cpp
@@ -118,6 +120,9 @@ if(BUILD_TESTING)
     target_link_libraries(demo_test PRIVATE demo_source)
     add_test(NAME demo_source_test COMMAND demo_test)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    add_executable(watch_chart_test tests/watch_chart_test.cpp)
+    target_link_libraries(watch_chart_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME watch_chart COMMAND watch_chart_test -platform offscreen)
     add_executable(session_test tests/session_test.cpp)
     target_link_libraries(session_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME session_lifecycle COMMAND session_test)
@@ -156,6 +161,10 @@ if(BUILD_TESTING)
         set_tests_properties(${test} PROPERTIES TIMEOUT 45)
     endforeach()
     add_executable(ssh_ui_live tests/ssh_ui_live.cpp)
+    add_executable(watch_ui_live tests/watch_ui_live.cpp)
+    target_link_libraries(watch_ui_live PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME watch_ui_live COMMAND watch_ui_live -platform offscreen)
+    set_tests_properties(watch_ui_live PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77 LABELS integration)
     target_link_libraries(ssh_ui_live PRIVATE monitor_ui Qt6::Test)
     add_test(NAME ssh_ui_live COMMAND ssh_ui_live -platform offscreen)
     set_tests_properties(ssh_ui_live PROPERTIES TIMEOUT 130 SKIP_RETURN_CODE 77 LABELS integration)

@@ -18,7 +18,7 @@ foreach ($line in [IO.File]::ReadAllLines($manifest)) {
 $required = @('EmbWave.exe','platforms/qwindows.dll','qt.conf','verify-portable.ps1',
               'collectors/linux-arm64/embwave-collector','collectors/linux-x86_64/embwave-collector',
               'LICENSE','THIRD-PARTY.md','licenses/protobuf/LICENSE','licenses/qt6-base/LGPL-3.0-only.txt',
-              'docs/user-guide.md','docs/compatibility.md')
+              'docs/user-guide.md','docs/compatibility.md','examples/watch_signals.cpp')
 foreach ($file in $required) {
     if (!$expected.ContainsKey($file)) { throw "Missing mandatory file in manifest: $file" }
 }

@@ -1,3 +1,4 @@
+#include "build_info.h"
 #include "snapshot.pb.h"
 #include "session.h"
 
@@ -39,7 +40,7 @@ QByteArray firstFrame(int generation) {
     host->set_page_size(4096);
     auto *collector = f.mutable_collector();
     collector->set_pid(100 + generation);
-    collector->set_version("0.1.0");
+    collector->set_version(monitor::clientVersion);
     collector->set_sample_us(123);
     collector->set_rss_bytes(4096);
     f.set_cpu_complete(false);

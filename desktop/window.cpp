@@ -101,7 +101,7 @@ void setColors(bool dark) {
         QLineEdit, QComboBox { background:palette(base); }
         QPushButton { background:palette(button); }
         QPushButton:hover, QPushButton:checked { background:palette(highlight); border-color:%3; }
-        QPushButton#primary, QPushButton#connectDevice, QPushButton#addDevice, QPushButton#processAdd, QPushButton#editDashboard { border-color:%3; color:%3; }
+        QPushButton#primary, QPushButton#connectDevice, QPushButton#addDevice, QPushButton#processAdd, QPushButton#editDashboard, QPushButton#processWatch { border-color:%3; color:%3; }
         QSpinBox { border:1px solid %1; padding:4px; border-radius:4px; min-height:18px; }
         QPushButton#link { color:%3; padding:2px; border:0; background:transparent; }
         QPushButton[nav="true"] { border:0; background:transparent; padding:8px 14px; border-bottom:3px solid transparent; border-radius:0; font-size:14px; }
@@ -445,6 +445,9 @@ struct Window::Impl : QObject {
         };
         overview->showProcess=[this](int pid){navigate(1); if(pid) process->selectProcess(pid);};
         process->trackingChanged=dashboard->trackingChanged=[this]{updateTracking();};
+        if (live) process->watchProcess=[this](int i,const Process &p) {
+            if (live && i>=0 && i<sessions.size()) sessions.at(i)->openWatch(window,p);
+        };
         process->addToDashboard=[this](int i,const Process &p){
             process->addMetric(i,p,dashboard->currentWorkspace(),0);
         };
