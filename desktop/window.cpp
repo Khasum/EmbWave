@@ -4,6 +4,7 @@
 #include "connect_dialog.h"
 #include "health_panel.h"
 #include "debug_page.h"
+#include "conditional_recorder.h"
 #include "recording.h"
 #include "replay_dialog.h"
 #include "widgets.h"
@@ -152,6 +153,7 @@ struct Window::Impl : QObject {
     Snapshot displayed;
     QList<Session*> sessions;
     RecordingController recording;
+    ConditionalPointRecorder conditionalRecorder;
     std::atomic<Session*> recordingSession{nullptr};
     QHash<int, QString> demoInterfaces;
     bool live=false;
@@ -452,6 +454,28 @@ struct Window::Impl : QObject {
         },Qt::QueuedConnection);
     }
 
+    bool startConditional(const ConditionalPointRule &rule,QString &error) {
+        if (!recording.active()) {
+            error="请先开始全量录制";
+            return false;
+        }
+        return conditionalRecorder.start(recording,rule,error);
+    }
+
+    bool ingestConditional(const QByteArray &payload,QString &error) {
+        if (!conditionalRecorder.active()) {
+            error="条件录制尚未启动";
+            return false;
+        }
+        return conditionalRecorder.ingest(payload,error);
+    }
+
+    bool stopConditional(const QString &reason,QString &error) {
+        if (!conditionalRecorder.active()) return true;
+        if (reason=="用户停止") return conditionalRecorder.stop(error);
+        return conditionalRecorder.interrupt(reason,error);
+    }
+
     void startRecording() {
         if (!live || current<0 || current>=sessions.size()) {
             QMessageBox::information(window,"开始录制","请先连接并选择一台 Linux 设备。");
@@ -485,11 +509,16 @@ struct Window::Impl : QObject {
             updateRecordingActions();
             return;
         }
+        QString conditionalError;
+        const bool conditionalOk=!conditionalRecorder.active() ||
+            conditionalRecorder.stop(conditionalError);
         recordingSession.store(nullptr,std::memory_order_release);
         QString error;
         const auto path=recording.path();
         const auto dropped=recording.dropped();
-        const bool ok=recording.stop(error);
+        const bool recordingOk=recording.stop(error);
+        const bool ok=recordingOk && conditionalOk;
+        if (error.isEmpty() && !conditionalOk) error=conditionalError;
         updateRecordingActions();
         if (!notify) return;
         QString message=ok?QString("录制已封存\n%1").arg(path):
@@ -525,6 +554,15 @@ struct Window::Impl : QObject {
         debug->rawPointEvent=[this](Session *session,const QByteArray &payload,quint64 deviceNs) {
             if (recordingSession.load(std::memory_order_acquire)!=session) return;
             record(RecordingKind::PointJson,payload,deviceNs);
+        };
+        debug->conditionalStart=[this](const ConditionalPointRule &rule,QString &error) {
+            return startConditional(rule,error);
+        };
+        debug->conditionalIngest=[this](const QByteArray &payload,QString &error) {
+            return ingestConditional(payload,error);
+        };
+        debug->conditionalStop=[this](const QString &reason,QString &error) {
+            return stopConditional(reason,error);
         };
         debug->rawConfig=[this](Session *session,const QByteArray &payload) {
             if (recordingSession.load(std::memory_order_acquire)!=session) return;

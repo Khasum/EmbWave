@@ -198,6 +198,15 @@ struct DebugPage::Impl : QObject {
         point->rawEvent=[this](const QByteArray &payload,quint64 deviceNs) {
             if (page->rawPointEvent) page->rawPointEvent(owner,payload,deviceNs);
         };
+        point->conditionalStart=[this](const ConditionalPointRule &rule,QString &error) {
+            return page->conditionalStart && page->conditionalStart(rule,error);
+        };
+        point->conditionalIngest=[this](const QByteArray &payload,QString &error) {
+            return page->conditionalIngest && page->conditionalIngest(payload,error);
+        };
+        point->conditionalStop=[this](const QString &reason,QString &error) {
+            return page->conditionalStop && page->conditionalStop(reason,error);
+        };
         point->rawConfig=[this](const QByteArray &payload) {
             if (page->rawConfig) page->rawConfig(owner,payload);
         };

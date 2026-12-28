@@ -11,8 +11,11 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDockWidget>
+#include <QDoubleSpinBox>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -250,6 +253,7 @@ struct PointPanel::Impl : QObject {
     FramePanel *frames=new FramePanel(group);
     QPushButton *frameConfigure=id(new QPushButton("帧关联…"),"frameConfigure");
     QPushButton *frameLocate=id(new QPushButton("定位帧"),"frameLocate");
+    QPushButton *conditional=id(new QPushButton("条件录制…"),"pointConditional");
     QList<FrameLane> pendingLanes;
     bool missingFrame=false;
     QString linkedPoint;
@@ -270,6 +274,7 @@ struct PointPanel::Impl : QObject {
     std::shared_ptr<Channel> channel;
     QThread *worker=nullptr;
     bool dirty=false;
+    bool conditionalActive=false;
 
     Impl(PointPanel *panel,SourceView *src,QTabWidget *r,QTabWidget *b)
         :host(panel),source(src),right(r),bottom(b) {
@@ -285,6 +290,8 @@ struct PointPanel::Impl : QObject {
         header->addWidget(title,1);
         header->addWidget(frameConfigure);
         frameConfigure->setToolTip("勾选各点 Watch 的整数变量后，指定业务键和阶段顺序。");
+        header->addWidget(conditional);
+        conditional->setToolTip("对已运行采集点的一个局部变量设置阈值，显式写入条件段。需要先开始全量录制。");
         header->addWidget(duplicate);
         header->addWidget(remove);
         duplicate->setToolTip("复制该指令、变量和抽样规则，另选一个线程。也可点击其他源码行添加新点。");
@@ -416,6 +423,15 @@ struct PointPanel::Impl : QObject {
                 edited();
                 message(frames->configured()?frames->description():"下轮不进行帧关联。");
             }
+        });
+        connect(conditional,&QPushButton::clicked,this,[this] {
+            if (conditionalActive) {
+                QString error;
+                const bool ok=!host->conditionalStop || host->conditionalStop("用户停止",error);
+                conditionalActive=false;
+                conditional->setText("条件录制…");
+                message(ok?"条件录制已停止":("条件录制停止失败 · "+error));
+            } else openConditionalCapture();
         });
         connect(frameLocate,&QPushButton::clicked,this,[this]{
             const auto ordinal=scope->property("ordinal").toULongLong();
@@ -605,6 +621,8 @@ struct PointPanel::Impl : QObject {
         frameConfigure->setVisible(multi);
         frameConfigure->setEnabled(connected);
         frameConfigure->setText(frames->configured()?"帧关联 ✓":"帧关联…");
+        conditional->setEnabled(conditionalActive || phase==Active);
+        conditional->setText(conditionalActive?"停止条件录制":"条件录制…");
         const bool linked=!group.frames.lanes().isEmpty();
         bottom->setTabVisible(bottom->indexOf(frames),linked);
         frameLocate->setVisible(linked);
@@ -629,6 +647,104 @@ struct PointPanel::Impl : QObject {
         bottom->setTabText(1,multi?QString("多点事件   %1 / %2").arg(group.running()).arg(n):
             busy()?"● 单点事件":"单点事件");
         updateList();
+    }
+
+    void openConditionalCapture() {
+        if (phase!=Active) {
+            message("请先启动至少一个采集点，再布置条件录制。");
+            return;
+        }
+        QStringList tags;
+        for (const auto &[tag,t]:group.tracks)
+            if (t.running && !t.capture.isEmpty()) tags.append(tag);
+        if (tags.isEmpty()) {
+            message("当前采集点没有可用的局部变量，请先勾选变量并重新启动采集。");
+            return;
+        }
+        QDialog dialog(settings);
+        dialog.setObjectName("pointConditionalDialog");
+        dialog.setWindowTitle("条件录制 · 实时 PointJson");
+        dialog.resize(520,360);
+        auto *outer=new QVBoxLayout(&dialog);
+        auto *form=new QFormLayout;
+        auto *point=new QComboBox(&dialog);
+        point->addItems(tags);
+        auto *field=new QComboBox(&dialog);
+        auto *comparison=new QComboBox(&dialog);
+        comparison->addItem("高于",int(CaptureComparator::Above));
+        comparison->addItem("低于",int(CaptureComparator::Below));
+        comparison->addItem("上穿",int(CaptureComparator::CrossAbove));
+        comparison->addItem("下穿",int(CaptureComparator::CrossBelow));
+        comparison->addItem("等于",int(CaptureComparator::Equal));
+        auto *threshold=new QDoubleSpinBox(&dialog);
+        threshold->setRange(-1.0e15,1.0e15);
+        threshold->setDecimals(9);
+        auto *pre=new QSpinBox(&dialog);
+        auto *post=new QSpinBox(&dialog);
+        auto *cooldown=new QSpinBox(&dialog);
+        for (auto *spin:{pre,post,cooldown}) {
+            spin->setRange(0,600000);
+            spin->setSuffix(" ms");
+        }
+        pre->setValue(100);post->setValue(200);
+        auto *repeat=new QCheckBox("重复捕获",&dialog);
+        form->addRow("采集点",point);
+        form->addRow("变量",field);
+        form->addRow("比较",comparison);
+        form->addRow("阈值",threshold);
+        form->addRow("前窗",pre);
+        form->addRow("后窗",post);
+        form->addRow("冷却",cooldown);
+        form->addRow({},repeat);
+        outer->addLayout(form);
+        auto *hint=new QLabel("条件判断在已到达的 PointJson 上执行。缺值不会当作零，结果写入当前 EWREC。",&dialog);
+        hint->setWordWrap(true);
+        outer->addWidget(hint);
+        auto *buttons=new QHBoxLayout;
+        auto *ok=new QPushButton("开始",&dialog);
+        auto *cancel=new QPushButton("取消",&dialog);
+        buttons->addStretch();buttons->addWidget(ok);buttons->addWidget(cancel);
+        outer->addLayout(buttons);
+        auto fill=[&] {
+            field->clear();
+            const auto it=group.tracks.find(point->currentText());
+            if (it==group.tracks.end()) return;
+            for (int i=0;i<it->second.capture.size();++i) {
+                const auto &f=it->second.capture.at(i);
+                field->addItem(f.name+" · "+f.type,i);
+            }
+        };
+        fill();
+        connect(point,&QComboBox::currentTextChanged,&dialog,[&]{fill();});
+        connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
+        connect(ok,&QPushButton::clicked,&dialog,[&] {
+            if (field->currentIndex()<0) return;
+            dialog.accept();
+        });
+        if (dialog.exec()!=QDialog::Accepted) return;
+        const auto it=group.tracks.find(point->currentText());
+        if (it==group.tracks.end() || field->currentIndex()<0) return message("条件变量已失效，请重新选择采集点。");
+        ConditionalPointRule rule;
+        rule.tag=point->currentText();
+        rule.fieldIndex=field->currentData().toInt();
+        rule.capture.comparator=static_cast<CaptureComparator>(comparison->currentData().toInt());
+        rule.capture.threshold=threshold->value();
+        rule.capture.preWindowNs=quint64(pre->value())*1000000ULL;
+        rule.capture.postWindowNs=quint64(post->value())*1000000ULL;
+        rule.capture.cooldownNs=quint64(cooldown->value())*1000000ULL;
+        rule.capture.repeat=repeat->isChecked();
+        rule.capture.historyCapacity=65536;
+        QString error;
+        if (!host->conditionalStart || !host->conditionalStart(rule,error)) {
+            message("条件录制未启动 · "+(error.isEmpty()?QString("请先开始全量录制"):error));
+            return;
+        }
+        conditionalActive=true;
+        conditional->setText("停止条件录制");
+        message(QString("条件录制已启动 · %1.%2 · 前窗 %3 ms · 后窗 %4 ms")
+            .arg(rule.tag).arg(it->second.capture.at(rule.fieldIndex).name)
+            .arg(pre->value()).arg(post->value()));
+        controls();
     }
     void edited() {
         auto issue=group.validate(false);
@@ -959,6 +1075,12 @@ struct PointPanel::Impl : QObject {
         controls();
     }
     void disarm() {
+        if (conditionalActive) {
+            QString error;
+            if (host->conditionalStop) host->conditionalStop("采集点已卸载",error);
+            conditionalActive=false;
+            conditional->setText("条件录制…");
+        }
         if (!busy() || !channel || phase==Disarming) return;
         if (phase==Validating || phase==Measuring) {
             queuedStop=true;
@@ -970,6 +1092,12 @@ struct PointPanel::Impl : QObject {
         channel->send("DISARM");
     }
     void failed(QString reason) {
+        if (conditionalActive) {
+            QString ignored;
+            if (host->conditionalStop) host->conditionalStop("设备事件通道中断",ignored);
+            conditionalActive=false;
+            conditional->setText("条件录制…");
+        }
         const bool pending=busy();
         retire();
         group.interrupt(reason);
@@ -1054,6 +1182,18 @@ struct PointPanel::Impl : QObject {
         }
         if (host->rawEvent) host->rawEvent(frame,deviceNs);
         const auto type=obj["type"].toString();
+        if (conditionalActive && type=="events" && host->conditionalIngest) {
+            QString error;
+            if (!host->conditionalIngest(frame,error)) {
+                if (host->conditionalStop) {
+                    QString ignored;
+                    host->conditionalStop("条件事件无效或写盘失败",ignored);
+                }
+                conditionalActive=false;
+                message("条件录制已停止 · "+(error.isEmpty()?QString("事件或写盘失败"):error));
+                controls();
+            }
+        }
         if (type=="idle") return;
         if (type=="error") return failed(obj["message"].toString("设备不支持该采集请求"));
         if (type=="threads" && phase==Loading) return receiveThreads(obj);
@@ -1318,6 +1458,12 @@ void PointPanel::emitRecordingConfig() {
     if (!d->lastFrameConfig.isEmpty() && d->host->rawConfig) d->host->rawConfig(d->lastFrameConfig);
 }
 void PointPanel::setTarget(QString id,QString name) {
+    if (d->conditionalActive) {
+        QString ignored;
+        if (d->host->conditionalStop) d->host->conditionalStop("目标进程已切换",ignored);
+        d->conditionalActive=false;
+        d->conditional->setText("条件录制…");
+    }
     d->build=std::move(id);
     d->identity=std::move(name);
     d->reset();

@@ -1,4 +1,5 @@
 #pragma once
+#include "conditional_point.h"
 #include "ssh_transport.h"
 #include <QByteArray>
 #include <QObject>
@@ -18,6 +19,11 @@ public:
     // Recording consumers should copy or enqueue immediately.
     std::function<void(const QByteArray&,quint64)> rawEvent;
     std::function<void(const QByteArray&)> rawConfig;
+    // Conditional capture is explicit and runs on the already decoded point
+    // channel. It never executes in the hardware-breakpoint hit path.
+    std::function<bool(const ConditionalPointRule&,QString&)> conditionalStart;
+    std::function<bool(const QByteArray&,QString&)> conditionalIngest;
+    std::function<bool(const QString&,QString&)> conditionalStop;
     void setTarget(QString buildId,QString identity);
     void disconnectTarget();
     void emitRecordingConfig();

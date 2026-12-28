@@ -1,5 +1,6 @@
 #pragma once
 #include "session.h"
+#include "conditional_point.h"
 #include <QByteArray>
 #include <QWidget>
 #include <functional>
@@ -19,6 +20,9 @@ public:
     std::function<void(Session*,const QByteArray&,quint64)> rawFastBlock;
     // PointPanel uses the same recording owner as the Watch page.
     std::function<void(Session*,const QByteArray&,quint64)> rawPointEvent;
+    std::function<bool(const ConditionalPointRule&,QString&)> conditionalStart;
+    std::function<bool(const QByteArray&,QString&)> conditionalIngest;
+    std::function<bool(const QString&,QString&)> conditionalStop;
     // Low-rate catalog, capability and FAST-plan records for replay setup.
     std::function<void(Session*,const QByteArray&)> rawConfig;
 private:
