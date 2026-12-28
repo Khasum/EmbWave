@@ -87,6 +87,18 @@ EmbWave 0.7.1 · 2026-12-28 · Jetson AGX Orin ARM64 / WSL2 x86_64
 
 合计包含独跑与抽样场景，不能用总实收除以计划帧数估算丢失率。
 
+### 设备侧条件缓存微基准
+
+`condition_capture_benchmark` 不需要硬件断点、DWARF 或 SSH。它向同一套 `ConditionCapture` 状态机注入确定性的合成样本，覆盖 1、5、10 kHz，0、1、4、8 个字段和 0%、1%、10%、100% 命中率。每个条件输出一行 JSONL，包含 `pushNs.p50/p99/max`、历史样本和字节峰值、条件段数量、缺值计数及模拟载荷字节数。最后一行是汇总记录，工具会在退出前校验命中数、重复段数量和双重缓存上限。
+
+```bash
+cmake --build build-wsl-m131 --parallel --target condition_capture_benchmark
+build-wsl-m131/collector/condition_capture_benchmark \
+  --duration-ms 1000 --output measurements/condition-capture.jsonl
+```
+
+该工具用于比较状态机和缓存本身的增量开销，不能代表 Orin 上硬件断点、局部变量还原、SSH 传输或真实业务线程的扰动。要形成设备结论，仍需将真实采集器测量和本节 M11.5 矩阵分开报告。
+
 ## 二、双线程高速 TCP 回环
 
 [业务样例](../tests/throughput_probe.cpp)在同一进程的两个线程间经 `127.0.0.1` 每毫秒发送一帧。375,000 字节有效载荷对应 3,000 Mbit/s，另一档为 200,000 字节。两端都执行相同的四个标记位置。A/B 位于发送前后，C/D 位于接收校验前后。发送返回与另一线程接收的先后顺序不固定。延迟从**计划发送**到 D 之后，超过 1 ms 算迟到，发送端误期跳过的帧不补发。

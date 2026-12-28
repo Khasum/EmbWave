@@ -43,7 +43,7 @@
 
 ## 验证
 
-Windows Release 非集成 CTest 通过 33/33，其中新增 `capture_window`、`conditional_point` 和 `conditional_recorder` 覆盖完整前后窗、前窗不足、重复与冷却、后窗冲突、异常中断、缺值、倒序时间、PointJson 批次校验、非匹配点位过滤、ConditionJson 编解码和有界录制写盘。回放 UI 验证条件窗口对话框和结果定位，实时 PointPanel 路径已完成编译回归，`replay_decode` 验证条件段回放校验。WSL2 采集器构建及回归通过 15/15，新增 `collector_condition_capture` 覆盖设备侧比较器、缓存淘汰和中断状态。WSL2 本轮只验证采集器，没有 Linux Qt 桌面构建。Orin 本轮未取得新的连接证据，不能把本次状态机测试解释成 ARM64 实机验证。
+Windows Release 非集成 CTest 通过 33/33，其中新增 `capture_window`、`conditional_point` 和 `conditional_recorder` 覆盖完整前后窗、前窗不足、重复与冷却、后窗冲突、异常中断、缺值、倒序时间、PointJson 批次校验、非匹配点位过滤、ConditionJson 编解码和有界录制写盘。回放 UI 验证条件窗口对话框和结果定位，实时 PointPanel 路径已完成编译回归，`replay_decode` 验证条件段回放校验。WSL2 采集器构建及回归通过 17/17，新增 `collector_condition_capture`、`collector_condition_capture_benchmark` 和 JSONL 校验覆盖设备侧比较器、缓存淘汰、中断状态及合成负载矩阵。WSL2 本轮只验证采集器，没有 Linux Qt 桌面构建。Orin 本轮未取得新的连接证据，不能把本次状态机测试解释成 ARM64 实机验证。
 
 从仓库根目录复现 Windows 核心测试可以使用以下命令。
 

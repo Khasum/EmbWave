@@ -10,7 +10,7 @@
 
 **M11.1 单点事件。** `--point PID START_TICKS BOOT_ID` 核对主程序映像和线程身份。显式确认后在一个 TID 上启用一个 Perf 硬件执行断点，输出设备单调时间、CPU 和计数。支持每 N 次命中抽样、显式卸载和异常释放。无自动提权，无需 Uprobe。协议和双平台验证见 [M11.1 单点采集](../docs/m111-source-points.md)。
 
-**M13.3 设备侧条件缓存核心。** 采集器在带变量的分组采集点上提供实验性的 `CONDITION TAG FIELD COMPARATOR THRESHOLD PRE_NS POST_NS COOLDOWN_NS REPEAT [CAPACITY]` 指令和 `CONDITION-OFF TAG` 停止指令。设备维护按样本数和字节数双重有界的预触发历史，并输出 `condition-segment` JSON 旁路帧。`FIELD` 是该点已选变量的零基索引，比较器取 1 到 5，时间单位为设备单调时钟纳秒。当前仍保留原始 PointJson，支持能力的桌面端会自动优先发送此指令，旧采集器继续使用兼容路径。断线取回和设备端 spool 仍未实现。条件缓存自身异常会输出 `condition-failed` 并停用旁路，普通点采集继续运行。
+**M13.3 设备侧条件缓存核心。** 采集器在带变量的分组采集点上提供实验性的 `CONDITION TAG FIELD COMPARATOR THRESHOLD PRE_NS POST_NS COOLDOWN_NS REPEAT [CAPACITY]` 指令和 `CONDITION-OFF TAG` 停止指令。设备维护按样本数和字节数双重有界的预触发历史，并输出 `condition-segment` JSON 旁路帧。`FIELD` 是该点已选变量的零基索引，比较器取 1 到 5，时间单位为设备单调时钟纳秒。当前仍保留原始 PointJson，支持能力的桌面端会自动优先发送此指令，旧采集器继续使用兼容路径。无硬件的 `condition_capture_benchmark` 覆盖 1/5/10 kHz、0/1/4/8 字段和 0/1/10/100% 命中率。断线取回和设备端 spool 仍未实现。条件缓存自身异常会输出 `condition-failed` 并停用旁路，普通点采集继续运行。
 
 **M10 调试工作区。** 增加独立 `--watch-info PID START_TICKS BOOT_ID`、外部调试文件解析和 `FAST` 批量订阅，沿用只读授权边界。协议与复现见 [M10 工作区](../docs/m10-workspace.md) 和 [性能报告](../docs/m10-performance.md)。
 

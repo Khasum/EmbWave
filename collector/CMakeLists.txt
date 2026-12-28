@@ -66,6 +66,11 @@ if(BUILD_TESTING)
     add_executable(condition_capture_test ../tests/condition_capture_test.cpp)
     target_link_libraries(condition_capture_test PRIVATE embwave_condition)
     add_test(NAME collector_condition_capture COMMAND condition_capture_test)
+    add_executable(condition_capture_benchmark ../tests/condition_capture_benchmark.cpp)
+    target_link_libraries(condition_capture_benchmark PRIVATE embwave_condition)
+    add_test(NAME collector_condition_capture_benchmark COMMAND condition_capture_benchmark
+        --duration-ms 100)
+    set_tests_properties(collector_condition_capture_benchmark PROPERTIES TIMEOUT 30)
     foreach(module IN ITEMS system process mounts encode)
         add_executable(${module}_test ../tests/${module}_test.cpp)
         target_link_libraries(${module}_test PRIVATE embwave_sampling)
@@ -106,5 +111,9 @@ if(BUILD_TESTING)
                  "${CMAKE_CURRENT_SOURCE_DIR}/../tests/collector_live.py" $<TARGET_FILE:embwave-collector>
                  --timeouts)
         set_tests_properties(collector_timeout PROPERTIES TIMEOUT 25)
+        add_test(NAME collector_condition_capture_benchmark_json COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/condition_capture_benchmark.py"
+            $<TARGET_FILE:condition_capture_benchmark>)
+        set_tests_properties(collector_condition_capture_benchmark_json PROPERTIES TIMEOUT 35)
     endif()
 endif()
