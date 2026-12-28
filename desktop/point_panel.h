@@ -14,6 +14,9 @@ public:
     PointPanel(SourceView *source, QTabWidget *right, QTabWidget *bottom);
     ~PointPanel() override;
     std::function<bool(SshConfig&)> configure;
+    // Defaults to the real SSH transport. Tests may inject a deterministic
+    // point-channel transport without changing the production path.
+    std::function<SshResult(const SshConfig&,const SshCallbacks&)> transport=runSsh;
     std::function<void()> stateChanged;
     // Called on the GUI thread after a point-channel JSON frame is decoded.
     // Recording consumers should copy or enqueue immediately.

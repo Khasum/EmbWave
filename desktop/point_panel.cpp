@@ -64,7 +64,8 @@ struct Channel {
         QMutexLocker lock(&mutex);
         pending+=line+'\n';
     }
-    void run(SshConfig config) {
+    void run(SshConfig config,
+             const std::function<SshResult(const SshConfig&,const SshCallbacks&)> &transport) {
         config.point=true;
         SshCallbacks cb;
         cb.cancelled=[] {return QThread::currentThread()->isInterruptionRequested();};
@@ -82,7 +83,7 @@ struct Channel {
             frames.append(std::move(data));
             return true;
         };
-        const auto r=runSsh(config,cb);
+        const auto r=transport(config,cb);
         config.password.fill(0);
         QMutexLocker lock(&mutex);
         if (result.isEmpty()) result=r.message.isEmpty()?"事件通道已关闭":r.message;
@@ -1104,7 +1105,10 @@ struct PointPanel::Impl : QObject {
             return status(Closed,"无法确认目标身份，请重新连接进程。");
         channel=std::make_shared<Channel>();
         status(Loading,"正在核对映像并获取线程…");
-        worker=QThread::create([c=channel,cfg=std::move(cfg)]() mutable {c->run(std::move(cfg));});
+        const auto transport=host->transport;
+        worker=QThread::create([c=channel,cfg=std::move(cfg),transport]() mutable {
+            c->run(std::move(cfg),transport);
+        });
         worker->start();
     }
     QString invalidSource() const {
