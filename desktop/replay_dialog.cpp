@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <QDesktopServices>
+#include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -47,6 +48,51 @@ struct ReplayDialog::Impl : QObject {
     QPushButton *compare=new QPushButton("双帧对比…");
     std::unique_ptr<PointGroup> compareGroup;
     qint64 watchCursors[2]={-1,-1};
+
+    void openSourceAt(const QString &tag) {
+        const auto site=decoder.sourceSites().value(tag);
+        if (site.path.isEmpty() || !QFileInfo(site.path).isFile()) {
+            status->setText("本机找不到该源码文件，仍保留设备端路径和行号："+
+                (site.path.isEmpty()?QString("—"):site.path));
+            return;
+        }
+        QFile file(site.path);
+        if (!file.open(QIODevice::ReadOnly|QIODevice::Text)) {
+            status->setText("无法读取源码文件："+site.path+" · "+file.errorString());
+            return;
+        }
+        QDialog preview(dialog);
+        preview.setWindowTitle(QString("源码预览 · %1 · %2:%3")
+            .arg(tag,site.path).arg(site.line>0?site.line:1));
+        preview.resize(980,680);
+        auto *layout=new QVBoxLayout(&preview);
+        auto *editor=new QPlainTextEdit(&preview);
+        editor->setReadOnly(true);
+        editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+        editor->setPlainText(QString::fromUtf8(file.readAll()));
+        if (site.line>0) {
+            auto cursor=editor->textCursor();
+            cursor.movePosition(QTextCursor::Start);
+            cursor.movePosition(QTextCursor::Down,QTextCursor::MoveAnchor,site.line-1);
+            cursor.select(QTextCursor::LineUnderCursor);
+            editor->setTextCursor(cursor);
+            editor->ensureCursorVisible();
+        }
+        layout->addWidget(editor,1);
+        auto *buttons=new QHBoxLayout;
+        auto *open=new QPushButton("系统打开",&preview);
+        auto *close=new QPushButton("关闭",&preview);
+        buttons->addStretch();
+        buttons->addWidget(open);
+        buttons->addWidget(close);
+        layout->addLayout(buttons);
+        connect(open,&QPushButton::clicked,&preview,[this,site] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(site.path));
+            status->setText("已请求系统打开源码文件："+site.path);
+        });
+        connect(close,&QPushButton::clicked,&preview,&QDialog::accept);
+        preview.exec();
+    }
 
     explicit Impl(ReplayDialog *d,QString p):QObject(d),dialog(d),path(std::move(p)) {
         dialog->setWindowTitle("EmbWave · 离线录制");
@@ -164,13 +210,11 @@ struct ReplayDialog::Impl : QObject {
         };
         connect(sourceTable,&QTableWidget::cellDoubleClicked,this,[this](int row,int) {
             if (row<0 || row>=sourceTable->rowCount()) return;
-            const auto path=sourceTable->item(row,1)->data(Qt::UserRole).toString();
-            if (!path.isEmpty() && QFileInfo(path).isFile()) {
-                QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-                status->setText("已请求系统打开源码文件："+path);
-            } else {
-                status->setText("本机找不到该源码文件，仍保留设备端路径和行号："+path);
-            }
+            openSourceAt(sourceTable->item(row,0)->text());
+        });
+        connect(pointTable,&QTableWidget::cellDoubleClicked,this,[this](int row,int) {
+            if (row<0 || row>=pointTable->rowCount()) return;
+            openSourceAt(pointTable->item(row,0)->text());
         });
         connect(compare,&QPushButton::clicked,this,[this] {
             const auto rows=decoder.frames().window();
@@ -214,7 +258,7 @@ struct ReplayDialog::Impl : QObject {
             sourceTable->setItem(i,4,new QTableWidgetItem(QFileInfo(site.path).isFile()?"本机可用":"仅记录路径"));
         }
         sourceSummary->setText(sourceTags.isEmpty()?"录制中没有封存源码位置元数据。":
-            QString("已封存 %1 个采集点源码位置。双击本机存在的文件可请求系统打开，行号需要在编辑器中定位。")
+            QString("已封存 %1 个采集点源码位置。双击本机文件可在只读预览中定位到封存行号，也可从预览请求系统打开。")
                 .arg(sourceTags.size()));
         metadata->setText(QString("文件   %1\n会话   %2\n架构   %3\n记录块   %4 · 有设备时间 %5")
             .arg(path,m["sessionId"].toString("—"),m["arch"].toString("—"))
