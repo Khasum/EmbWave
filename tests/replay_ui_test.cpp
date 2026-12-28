@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -13,6 +15,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTest>
+#include <QTimer>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -53,12 +56,16 @@ int main(int argc,char **argv) {
     const QJsonObject config{{"type","fast-config"},{"revision",1},{"periodUs",1000},
                              {"count",0},{"ids",QJsonArray{0}}};
     const QJsonObject pointConfig{{"type","point-config"},{"buildId","build1"},
-                                  {"command","GROUP build1 A:1:123:16:2:-"}};
+                                  {"command","GROUP build1 A:1:123:16:2:0"}};
     const QJsonObject locals{{"type","locals"},{"buildId","build1"},{"offset","16"},
-                             {"fields",QJsonArray{}},{"note",""}};
+                             {"fields",QJsonArray{
+                                 QJsonObject{{"id",0},{"name","frame_id"},{"type","uint64"},
+                                              {"location","stack+0"},{"reason",""},
+                                              {"kind","u"},{"bytes",8}}}},{"note",""}};
     const QJsonObject pointEvents{{"type","events"},{"tag","A"},{"hits","2"},
                                   {"lost","0"},{"throttle","0"},{"events",QJsonArray{
-                                       QJsonArray{"100",3},QJsonArray{"200",4}}}};
+                                       QJsonArray{"100",3,QJsonArray{"1"}},
+                                       QJsonArray{"200",4,QJsonArray{"20"}}}}};
     CHECK(writer.append(RecordingKind::Config,1,0,QJsonDocument(catalog).toJson(QJsonDocument::Compact),error));
     CHECK(writer.append(RecordingKind::Config,2,0,QJsonDocument(config).toJson(QJsonDocument::Compact),error));
     CHECK(writer.append(RecordingKind::Config,3,0,QJsonDocument(pointConfig).toJson(QJsonDocument::Compact),error));
@@ -88,8 +95,9 @@ int main(int argc,char **argv) {
     auto *latest=dialog.findChild<QPushButton *>("replayLatest");
     auto *play=dialog.findChild<QPushButton *>("replayPlayPause");
     auto *speed=dialog.findChild<QComboBox *>("replayPlaySpeed");
+    auto *condition=dialog.findChild<QPushButton *>("replayConditionCapture");
     CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchSummary->text().contains("跟随当前记录") && watchCursor && watchCursor->text().contains("游标 A") && watchRange && watchRange->text().contains("区间统计将在") && watchVariables && watchVariables->text()=="变量 1/1" && watchVariables->menu() && watchFollow && watchFollow->isChecked() && points && timeline && sources && compare && latest && latest->isEnabled() && play && play->isEnabled() && speed && speed->count()==5 && speed->currentText()=="1×" && !compare->isEnabled() &&
-          points->columnCount()==7 && points->rowCount()==0);
+          points->columnCount()==7 && points->rowCount()==0 && condition && condition->isEnabled());
     watchFollow->setChecked(false);
     app.processEvents();
     CHECK(!watchFollow->isChecked() && watchSummary->text().contains("视窗已锁定"));
@@ -130,5 +138,23 @@ int main(int argc,char **argv) {
     latest->click();
     app.processEvents();
     CHECK(!latest->isEnabled());
+
+    bool conditionPassed=false;
+    QTimer::singleShot(0,[&] {
+        auto *panel=dialog.findChild<QDialog *>("replayConditionDialog");
+        if (!panel) return;
+        auto *threshold=panel->findChild<QDoubleSpinBox *>();
+        auto *run=panel->findChild<QPushButton *>(QString(),Qt::FindDirectChildrenOnly);
+        if (threshold) threshold->setValue(10);
+        for (auto *button:panel->findChildren<QPushButton *>())
+            if (button->text()=="查找") run=button;
+        if (run) run->click();
+        auto *results=panel->findChild<QTableWidget *>("replayConditionResults");
+        auto *summary=panel->findChild<QLabel *>("replayConditionSummary");
+        conditionPassed=results && results->rowCount()==1 && summary && summary->text().contains("封存");
+        panel->accept();
+    });
+    condition->click();
+    CHECK(conditionPassed);
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "replay_dialog.h"
+#include "capture_window.h"
 #include "replay_decoder.h"
 #include "replay_source.h"
 #include "frame_compare_panel.h"
@@ -6,11 +7,15 @@
 #include "watch_chart.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <QDesktopServices>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -60,6 +65,7 @@ struct ReplayDialog::Impl : QObject {
     QComboBox *playSpeed=new QComboBox;
     QPushButton *latest=new QPushButton("回到最新");
     QPushButton *compare=new QPushButton("双帧对比…");
+    QPushButton *conditionCapture=new QPushButton("条件窗口…");
     std::unique_ptr<PointGroup> compareGroup;
     qint64 watchCursors[2]={-1,-1};
     int watchWindowMs=10000;
@@ -68,6 +74,154 @@ struct ReplayDialog::Impl : QObject {
     bool watchVisibilityReady=false;
     QTimer *playTimer=nullptr;
     bool playing=false;
+
+    void openConditionalCapture() {
+        const auto group=decoder.pointGroup();
+        QStringList tags;
+        for (const auto &[tag,track]:group.tracks)
+            if (!track.capture.isEmpty() && decoder.pointHistories().contains(tag)) tags.append(tag);
+        if (tags.isEmpty()) {
+            status->setText("当前录制没有带局部变量的采集点，无法建立条件窗口。");
+            return;
+        }
+        QDialog panel(dialog);
+        panel.setObjectName("replayConditionDialog");
+        panel.setWindowTitle("条件窗口 · 离线回放");
+        panel.resize(900,520);
+        auto *outer=new QVBoxLayout(&panel);
+        auto *form=new QFormLayout;
+        auto *point=new QComboBox(&panel);
+        point->addItems(tags);
+        auto *field=new QComboBox(&panel);
+        auto *comparison=new QComboBox(&panel);
+        comparison->addItem("高于",int(CaptureComparator::Above));
+        comparison->addItem("低于",int(CaptureComparator::Below));
+        comparison->addItem("上穿",int(CaptureComparator::CrossAbove));
+        comparison->addItem("下穿",int(CaptureComparator::CrossBelow));
+        comparison->addItem("等于",int(CaptureComparator::Equal));
+        auto *threshold=new QDoubleSpinBox(&panel);
+        threshold->setRange(-1.0e15,1.0e15);
+        threshold->setDecimals(9);
+        threshold->setSingleStep(1.0);
+        auto *pre=new QSpinBox(&panel);
+        auto *post=new QSpinBox(&panel);
+        auto *cooldown=new QSpinBox(&panel);
+        for (auto *spin:{pre,post,cooldown}) {
+            spin->setRange(0,600000);
+            spin->setSuffix(" ms");
+        }
+        pre->setValue(100);
+        post->setValue(200);
+        auto *repeat=new QCheckBox("重复捕获",&panel);
+        form->addRow("采集点",point);
+        form->addRow("变量",field);
+        form->addRow("比较",comparison);
+        form->addRow("阈值",threshold);
+        form->addRow("前窗",pre);
+        form->addRow("后窗",post);
+        form->addRow("冷却",cooldown);
+        form->addRow({},repeat);
+        outer->addLayout(form);
+        auto *summary=new QLabel("选择条件后点击查找。缺值不会当作零参与比较。",&panel);
+        summary->setObjectName("replayConditionSummary");
+        summary->setWordWrap(true);
+        outer->addWidget(summary);
+        auto *results=new QTableWidget(&panel);
+        results->setObjectName("replayConditionResults");
+        results->setColumnCount(8);
+        results->setHorizontalHeaderLabels({"触发 / ns","起点 / ns","终点 / ns","样本","前窗","后窗","缺值","说明"});
+        results->setSelectionBehavior(QAbstractItemView::SelectRows);
+        results->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        results->setAlternatingRowColors(true);
+        results->horizontalHeader()->setStretchLastSection(true);
+        outer->addWidget(results,1);
+        auto *buttons=new QHBoxLayout;
+        auto *run=new QPushButton("查找",&panel);
+        auto *close=new QPushButton("关闭",&panel);
+        buttons->addStretch();
+        buttons->addWidget(run);
+        buttons->addWidget(close);
+        outer->addLayout(buttons);
+
+        auto fillFields=[&] {
+            field->clear();
+            const auto it=group.tracks.find(point->currentText());
+            if (it==group.tracks.end()) return;
+            for (int i=0;i<it->second.capture.size();++i) {
+                const auto &f=it->second.capture.at(i);
+                field->addItem(f.name+" · "+f.type,i);
+            }
+        };
+        fillFields();
+        connect(point,&QComboBox::currentTextChanged,&panel,[&]{fillFields();});
+        connect(close,&QPushButton::clicked,&panel,&QDialog::accept);
+        connect(run,&QPushButton::clicked,&panel,[&,this] {
+            const auto it=group.tracks.find(point->currentText());
+            bool indexOk=false;
+            const int index=field->currentData().toInt(&indexOk);
+            if (it==group.tracks.end() || !indexOk || index<0 || index>=it->second.capture.size()) {
+                summary->setText("当前采集点没有可用于条件判断的变量。");
+                return;
+            }
+            CaptureRule rule;
+            rule.comparator=CaptureComparator(comparison->currentData().toInt());
+            rule.threshold=threshold->value();
+            rule.preWindowNs=quint64(pre->value())*1000000ULL;
+            rule.postWindowNs=quint64(post->value())*1000000ULL;
+            rule.repeat=repeat->isChecked();
+            rule.cooldownNs=quint64(cooldown->value())*1000000ULL;
+            rule.historyCapacity=65536;
+            CaptureWindow engine;
+            QString error;
+            if (!engine.configure(rule) || !engine.arm()) {
+                summary->setText("条件规则无效 · "+engine.lastError());
+                return;
+            }
+            QList<CaptureSegment> segments;
+            const auto historyIt=decoder.pointHistories().constFind(point->currentText());
+            for (const auto &event:historyIt.value().events()) {
+                double value=std::numeric_limits<double>::quiet_NaN();
+                if (index<event.values.size()) {
+                    bool ok=false;
+                    const auto text=event.values.at(index);
+                    const double parsed=text.toDouble(&ok);
+                    if (ok && std::isfinite(parsed)) value=parsed;
+                }
+                if (const auto segment=engine.push({event.ns,value,{}})) segments.append(*segment);
+            }
+            if (const auto segment=engine.finish()) segments.append(*segment);
+            results->setRowCount(0);
+            for (const auto &segment:segments) {
+                const int row=results->rowCount();
+                results->insertRow(row);
+                auto *trigger=new QTableWidgetItem(QString::number(segment.triggerNs));
+                trigger->setData(Qt::UserRole,QString::number(segment.triggerNs));
+                results->setItem(row,0,trigger);
+                results->setItem(row,1,new QTableWidgetItem(QString::number(segment.firstNs)));
+                results->setItem(row,2,new QTableWidgetItem(QString::number(segment.lastNs)));
+                results->setItem(row,3,new QTableWidgetItem(QString::number(segment.samples.size())));
+                results->setItem(row,4,new QTableWidgetItem(segment.preWindowComplete?"完整":"不足"));
+                results->setItem(row,5,new QTableWidgetItem(segment.postWindowComplete?"完整":"不足"));
+                results->setItem(row,6,new QTableWidgetItem(QString::number(segment.missingConditions)));
+                results->setItem(row,7,new QTableWidgetItem(segment.reason));
+            }
+            summary->setText(QString("点位 %1 · 变量 %2 · 触发 %3 · 封存 %4 · 冲突 %5 · 冷却忽略 %6 · 缺值 %7。点击结果行可定位回放时间。")
+                .arg(point->currentText(),field->currentText()).arg(engine.triggerCount())
+                .arg(segments.size()).arg(engine.conflicts()).arg(engine.ignoredCooldown())
+                .arg(engine.missingConditions()));
+        });
+        connect(results,&QTableWidget::cellClicked,&panel,[this,results](int row,int) {
+            if (row<0 || row>=results->rowCount()) return;
+            bool ok=false;
+            const auto ns=results->item(row,0)->data(Qt::UserRole).toString().toULongLong(&ok);
+            if (ok && source.seekDeviceNs(ns) && source.current()) {
+                refresh(source.current()->sequence);
+                status->setText(QString("已定位条件窗口触发点 · 设备时间 %1 ns · 原始记录 %2")
+                    .arg(ns).arg(source.current()->sequence));
+            }
+        });
+        panel.exec();
+    }
 
     void openSourceAt(const QString &tag) {
         const auto site=decoder.sourceSites().value(tag);
@@ -370,6 +524,10 @@ struct ReplayDialog::Impl : QObject {
         compare->setToolTip("比较已重建帧的阶段时间和变量值");
         compare->setEnabled(false);
         bar->addWidget(compare);
+        conditionCapture->setObjectName("replayConditionCapture");
+        conditionCapture->setToolTip("在已解码的局部变量事件上查找前后窗条件段");
+        conditionCapture->setEnabled(false);
+        bar->addWidget(conditionCapture);
         bar->addWidget(new QLabel("定位设备时间"));
         time->setPlaceholderText("例如 1000000000");
         bar->addWidget(time,1);
@@ -480,6 +638,7 @@ struct ReplayDialog::Impl : QObject {
             };
             dialogCompare.exec();
         });
+        connect(conditionCapture,&QPushButton::clicked,this,[this] { openConditionalCapture(); });
         QString error;
         if (!source.open(path,error)) {
             metadata->setText("无法打开录制文件");
@@ -495,6 +654,13 @@ struct ReplayDialog::Impl : QObject {
         const auto decoded=decoder.decode(source,m["arch"].toString());
         rebuildWatchVariables();
         compareGroup=std::make_unique<PointGroup>(decoder.pointGroup());
+        bool hasConditionPoints=false;
+        for (const auto &[tag,track]:compareGroup->tracks)
+            if (!track.capture.isEmpty() && decoder.pointHistories().contains(tag)) {
+                hasConditionPoints=true;
+                break;
+            }
+        conditionCapture->setEnabled(hasConditionPoints);
         sourceTable->setRowCount(0);
         QStringList sourceTags=decoder.sourceSites().keys();
         std::sort(sourceTags.begin(),sourceTags.end());
