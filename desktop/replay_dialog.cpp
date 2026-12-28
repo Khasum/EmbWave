@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <QDesktopServices>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -45,6 +46,7 @@ struct ReplayDialog::Impl : QObject {
     QLabel *watchRangeSummary=new QLabel;
     QToolButton *watchVariables=new QToolButton;
     QMenu *watchVariableMenu=nullptr;
+    QCheckBox *watchFollowCurrent=new QCheckBox("跟随当前记录");
     QTableWidget *pointTable=new QTableWidget;
     QLabel *pointSummary=new QLabel;
     QTableWidget *sourceTable=new QTableWidget;
@@ -61,6 +63,7 @@ struct ReplayDialog::Impl : QObject {
     std::unique_ptr<PointGroup> compareGroup;
     qint64 watchCursors[2]={-1,-1};
     int watchWindowMs=10000;
+    qint64 watchLockedEndUs=-1;
     QSet<int> watchVisibleIds;
     bool watchVisibilityReady=false;
     QTimer *playTimer=nullptr;
@@ -167,7 +170,9 @@ struct ReplayDialog::Impl : QObject {
 
     void refreshWatch(qint64 endUs) {
         const auto &history=decoder.fast();
-        auto traces=endUs ? history.traces(endUs,watchWindowMs,800) : QList<WatchTrace>{};
+        const qint64 displayEndUs=watchFollowCurrent->isChecked() || watchLockedEndUs<0
+            ? endUs : watchLockedEndUs;
+        auto traces=displayEndUs ? history.traces(displayEndUs,watchWindowMs,800) : QList<WatchTrace>{};
         if (watchVisibilityReady) {
             QList<WatchTrace> visible;
             const auto &ids=history.selected();
@@ -176,13 +181,14 @@ struct ReplayDialog::Impl : QObject {
             traces=std::move(visible);
         }
         watchChart->setData(traces,watchWindowMs);
-        watchChart->setViewport(endUs,watchCursors[0],watchCursors[1]);
+        watchChart->setViewport(displayEndUs,watchCursors[0],watchCursors[1]);
         QStringList visibleNames;
         for (const int id:history.selected())
             if ((!watchVisibilityReady || watchVisibleIds.contains(id)) && id>=0 && id<history.variables().size())
                 visibleNames.append(history.variables().at(id).name);
-        watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 窗口 %4 ms · 变量 %5")
+        watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 窗口 %4 ms · %5 · 变量 %6")
             .arg(history.samples()).arg(history.rate(),0,'f',2).arg(history.missed()).arg(watchWindowMs)
+            .arg(watchFollowCurrent->isChecked()?QString("跟随当前记录"):QString("视窗已锁定"))
             .arg(visibleNames.isEmpty()?QString("无"):visibleNames.join("、")));
         if (watchCursors[0]<0 && watchCursors[1]<0) {
             watchCursorSummary->setText("左键设游标 A · 右键或 Shift + 左键设游标 B · 游标会吸附到最近样本");
@@ -297,6 +303,10 @@ struct ReplayDialog::Impl : QObject {
         watchVariables->setMenu(watchVariableMenu);
         auto *watchControls=new QHBoxLayout;
         watchControls->addWidget(watchVariables);
+        watchFollowCurrent->setObjectName("replayWatchFollow");
+        watchFollowCurrent->setChecked(true);
+        watchFollowCurrent->setToolTip("开启时随当前原始记录移动，关闭后保留当前 Watch 视窗");
+        watchControls->addWidget(watchFollowCurrent);
         watchControls->addStretch();
         watchLayout->addLayout(watchControls);
         watchChart->setMinimumHeight(220);
@@ -389,9 +399,16 @@ struct ReplayDialog::Impl : QObject {
         });
         connect(latest,&QPushButton::clicked,this,[this] {
             if (source.size()<=0) return;
+            watchLockedEndUs=-1;
+            watchFollowCurrent->setChecked(true);
             source.seekIndex(source.size()-1);
             const auto *entry=source.current();
             if (entry) refresh(entry->sequence);
+        });
+        connect(watchFollowCurrent,&QCheckBox::toggled,this,[this](bool follow) {
+            if (follow) watchLockedEndUs=-1;
+            else watchLockedEndUs=currentWatchEndUs();
+            refreshWatch(currentWatchEndUs());
         });
         connect(seek,&QPushButton::clicked,this,[this]{
             bool ok=false;

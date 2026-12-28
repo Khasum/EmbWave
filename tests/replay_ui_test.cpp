@@ -3,6 +3,7 @@
 #include "watch_chart.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -79,6 +80,7 @@ int main(int argc,char **argv) {
     auto *watchCursor=dialog.findChild<QLabel *>("replayWatchCursorSummary");
     auto *watchRange=dialog.findChild<QLabel *>("replayWatchRangeSummary");
     auto *watchVariables=dialog.findChild<QToolButton *>("replayWatchVariables");
+    auto *watchFollow=dialog.findChild<QCheckBox *>("replayWatchFollow");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
     auto *timeline=dialog.findChild<QWidget *>("replayFrameTimeline");
     auto *sources=dialog.findChild<QTableWidget *>("replaySourceTable");
@@ -86,8 +88,14 @@ int main(int argc,char **argv) {
     auto *latest=dialog.findChild<QPushButton *>("replayLatest");
     auto *play=dialog.findChild<QPushButton *>("replayPlayPause");
     auto *speed=dialog.findChild<QComboBox *>("replayPlaySpeed");
-    CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchCursor && watchCursor->text().contains("游标 A") && watchRange && watchRange->text().contains("区间统计将在") && watchVariables && watchVariables->text()=="变量 1/1" && watchVariables->menu() && points && timeline && sources && compare && latest && latest->isEnabled() && play && play->isEnabled() && speed && speed->count()==5 && speed->currentText()=="1×" && !compare->isEnabled() &&
+    CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchSummary->text().contains("跟随当前记录") && watchCursor && watchCursor->text().contains("游标 A") && watchRange && watchRange->text().contains("区间统计将在") && watchVariables && watchVariables->text()=="变量 1/1" && watchVariables->menu() && watchFollow && watchFollow->isChecked() && points && timeline && sources && compare && latest && latest->isEnabled() && play && play->isEnabled() && speed && speed->count()==5 && speed->currentText()=="1×" && !compare->isEnabled() &&
           points->columnCount()==7 && points->rowCount()==0);
+    watchFollow->setChecked(false);
+    app.processEvents();
+    CHECK(!watchFollow->isChecked() && watchSummary->text().contains("视窗已锁定"));
+    watchFollow->setChecked(true);
+    app.processEvents();
+    CHECK(watchSummary->text().contains("跟随当前记录"));
     const int startRow=table->currentRow();
     play->click();
     for (int i=0;i<20 && table->currentRow()<=startRow;++i) QTest::qWait(5);
