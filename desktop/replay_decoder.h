@@ -47,6 +47,7 @@ public:
     const LiveModel &system() const {return system_;}
     const FastHistory &fast() const {return fast_;}
     const QHash<QString,PointHistory> &pointHistories() const {return pointHistories_;}
+    const QHash<QString,QString> &pointSites() const {return pointSites_;}
     const FrameHistory &frames() const {return frames_;}
     const QStringList &frameTags() const {return frameTags_;}
     QString frameStatus() const {return frameStatus_;}
@@ -68,6 +69,7 @@ private:
     QHash<QString,QList<int>> pointSelectedIds_;
     QSet<QString> pointFieldsReady_;
     QHash<QString,PointHistory> pointHistories_;
+    QHash<QString,QString> pointSites_;
     QList<FrameLaneSpec> frameLaneSpecs_;
     FrameHistory frames_;
     QStringList frameTags_;

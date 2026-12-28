@@ -853,9 +853,17 @@ struct PointPanel::Impl : QObject {
         const auto expected=channel;
         const auto plan=group.command(build);
         if (host->rawConfig) {
+            QJsonArray sites;
+            for (const auto &[tag,t]:group.tracks) if (t.enabled) {
+                sites.append(QJsonObject{{"tag",tag},{"path",t.source.path},
+                    {"line",t.source.line},{"instruction",t.source.instruction},
+                    {"pc",QString::number(t.source.pc)},{"offset",QString::number(t.source.offset)},
+                    {"tid",t.tid},{"thread",t.thread},{"start",t.start},{"every",t.every}});
+            }
             const QJsonObject config{{"type","point-config"},
                                      {"buildId",build},
-                                     {"command",QString::fromLatin1(plan)}};
+                                     {"command",QString::fromLatin1(plan)},
+                                     {"sites",sites}};
             lastConfig=QJsonDocument(config).toJson(QJsonDocument::Compact);
             host->rawConfig(lastConfig);
         }

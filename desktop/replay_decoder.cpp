@@ -28,6 +28,7 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
     pointSelectedIds_.clear();
     pointFieldsReady_.clear();
     pointHistories_.clear();
+    pointSites_.clear();
     frameLaneSpecs_.clear();
     frames_=FrameHistory{};
     frameTags_.clear();
@@ -185,6 +186,26 @@ bool ReplayDecoder::applyConfig(const QJsonObject &object,QString &status) {
         return true;
     }
     if (type=="point-config") {
+        pointSites_.clear();
+        QHash<QString,QString> sites;
+        if (object.value("sites").isArray()) {
+            QSet<QString> seen;
+            for (const auto &value:object.value("sites").toArray()) {
+                const auto site=value.toObject();
+                const auto tag=site.value("tag").toString();
+                const auto path=site.value("path").toString();
+                const int line=site.value("line").toInt(-1);
+                if (tag.isEmpty() || path.isEmpty() || line<0 || seen.contains(tag)) {
+                    status="源码位置目录无效";
+                    return false;
+                }
+                seen.insert(tag);
+                auto text=path+(line?":"+QString::number(line):QString());
+                const auto instruction=site.value("instruction").toString();
+                if (!instruction.isEmpty()) text+="  ·  "+instruction;
+                sites.insert(tag,text);
+            }
+        }
         const auto tokens=object.value("command").toString().split(' ',Qt::SkipEmptyParts);
         if (tokens.size()<3 || tokens.first()!="GROUP") {
             status="点计划命令无效";
@@ -231,6 +252,7 @@ bool ReplayDecoder::applyConfig(const QJsonObject &object,QString &status) {
         pointOffsets_=std::move(offsets);
         pointSelectedIds_=std::move(selected);
         pointBuildId_=object.value("buildId").toString();
+        pointSites_=std::move(sites);
         pointFieldsReady_.clear();
         pointHistories_.clear();
         status="点计划已应用";

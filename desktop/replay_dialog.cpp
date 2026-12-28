@@ -68,8 +68,8 @@ struct ReplayDialog::Impl : QObject {
         pointSummary->setWordWrap(true);
         pointTable->setObjectName("replayPointTable");
         pointLayout->addWidget(pointSummary);
-        pointTable->setColumnCount(6);
-        pointTable->setHorizontalHeaderLabels({"采集点","序号","设备时间 / ns","间隔 / ns","CPU","变量值"});
+        pointTable->setColumnCount(7);
+        pointTable->setHorizontalHeaderLabels({"采集点","序号","设备时间 / ns","间隔 / ns","CPU","变量值","源码位置"});
         pointTable->setSelectionBehavior(QAbstractItemView::SelectRows);
         pointTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         pointTable->setAlternatingRowColors(true);
@@ -119,6 +119,19 @@ struct ReplayDialog::Impl : QObject {
             const auto sequence=table->item(rows.first().row(),0)->text().toULongLong();
             refresh(sequence);
         });
+        watchChart->selectTime=[this](qint64 us,int) {
+            if (us<0) return;
+            const auto ns=quint64(us)*1000;
+            if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
+        };
+        frameTimeline->framePicked=[this](quint64 id,int lane) {
+            const auto *row=decoder.frames().find(id);
+            if (!row) return;
+            quint64 ns=row->firstNs;
+            if (lane>=0 && lane<row->hits.size() && row->hits.at(lane).size()==1)
+                ns=row->hits.at(lane).front().ns;
+            if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
+        };
         QString error;
         if (!source.open(path,error)) {
             metadata->setText("无法打开录制文件");
@@ -240,6 +253,7 @@ struct ReplayDialog::Impl : QObject {
                 for (const auto &value:event.values)
                     values.append(value.isNull()?QString("<缺测>"):value);
                 pointTable->setItem(rows,5,new QTableWidgetItem(values.isEmpty()?QString("—"):values.join(" | ")));
+                pointTable->setItem(rows,6,new QTableWidgetItem(decoder.pointSites().value(tag,"—")));
                 ++rows;
             }
             if (rows>=maxRows) break;

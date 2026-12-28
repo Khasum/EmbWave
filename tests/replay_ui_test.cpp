@@ -71,7 +71,7 @@ int main(int argc,char **argv) {
     auto *watch=dialog.findChild<QWidget *>("replayWatchChart");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
     auto *timeline=dialog.findChild<QWidget *>("replayFrameTimeline");
-    CHECK(watch && points && timeline && points->rowCount()==0);
+    CHECK(watch && points && timeline && points->columnCount()==7 && points->rowCount()==0);
     dialog.show();
     app.processEvents();
     CHECK(details->toPlainText().contains("截至当前块"));

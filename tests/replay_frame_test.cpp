@@ -42,7 +42,10 @@ int main() {
     RecordingWriter writer;
     CHECK(writer.open(path,QJsonObject{{"arch","x86_64"}},error));
     const QJsonObject pointConfig{{"type","point-config"},{"buildId","build1"},
-        {"command","GROUP build1 A:1:123:16:1:0 B:2:124:20:1:0"}};
+        {"command","GROUP build1 A:1:123:16:1:0 B:2:124:20:1:0"},
+        {"sites",QJsonArray{
+            QJsonObject{{"tag","A"},{"path","/src/rx.cpp"},{"line",42},{"instruction","ldr x0, [sp]"}},
+            QJsonObject{{"tag","B"},{"path","/src/alg.cpp"},{"line",88},{"instruction","bl step"}}}}};
     const QJsonObject frameConfig{{"type","frame-config"},{"version",1},
         {"buildId","build1"},{"lanes",QJsonArray{
             QJsonObject{{"tag","A"},{"keyId",0},{"qualifierId",-1}},
@@ -61,6 +64,7 @@ int main() {
     const auto stats=decoder.decode(source);
     CHECK(stats.invalid==0 && stats.pointFrames==4 && stats.pointEvents==2);
     CHECK(decoder.frameTags()==QStringList({"A","B"}));
+    CHECK(decoder.pointSites().value("A").contains("/src/rx.cpp:42"));
     const auto rows=decoder.frames().window();
     CHECK(rows.size()==1 && rows.front().complete());
     CHECK(rows.front().key=="42" && rows.front().duration(0,1).value_or(0)==10);
