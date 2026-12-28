@@ -87,6 +87,21 @@ int main() {
     CHECK(queuedReader.open(queued,error) && queuedReader.sealed());
     CHECK(queuedReader.entries().size()==6 && queue.dropped()==0);
 
+    const auto controlled=dir.filePath("controlled.ewr");
+    RecordingController controller;
+    CHECK(controller.start(controlled,QJsonObject{{"mode","controller"}},error));
+    CHECK(controller.active());
+    CHECK(controller.push(RecordingKind::Snapshot,"snapshot",1100));
+    CHECK(controller.push(RecordingKind::FastEwf,"fast",1200));
+    CHECK(controller.push(RecordingKind::PointJson,"point",1300));
+    CHECK(controller.stop(error));
+    CHECK(!controller.active() && controller.dropped()==0);
+    RecordingReader controlledReader;
+    CHECK(controlledReader.open(controlled,error) && controlledReader.sealed());
+    CHECK(controlledReader.entries().size()==3);
+    CHECK(controlledReader.entries().at(0).sequence==1 &&
+          controlledReader.entries().at(2).sequence==3);
+
     RecordingQueue invalid;
     CHECK(!invalid.start(dir.filePath("missing/subdir/out.ewr"),{},error));
     CHECK(error.contains("创建") || error.contains("打开"));

@@ -14,9 +14,9 @@ public:
     ~PointPanel() override;
     std::function<bool(SshConfig&)> configure;
     std::function<void()> stateChanged;
-    // Called on the GUI thread before a point-channel JSON frame is parsed.
+    // Called on the GUI thread after a point-channel JSON frame is decoded.
     // Recording consumers should copy or enqueue immediately.
-    std::function<void(const QByteArray&)> rawEvent;
+    std::function<void(const QByteArray&,quint64)> rawEvent;
     void setTarget(QString buildId,QString identity);
     void disconnectTarget();
     bool busy() const;

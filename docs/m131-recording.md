@@ -1,6 +1,6 @@
 # M13.1 录制基础层
 
-当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列，以及 Session、DebugPage 和 PointPanel 三条实时链路的原始回调接口。录制按钮、RecordingQueue 接线和离线回放页面仍待后续提交。
+当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列、RecordingController，以及 Session、DebugPage 和 PointPanel 三条实时链路的菜单式手动录制接线。离线回放页面仍待后续提交。
 
 ## 已实现的容器
 
@@ -26,7 +26,9 @@ desktop/recording.h 和 desktop/recording.cpp 提供 RecordingWriter 与 Recordi
 
 ## 异步写入队列
 
-RecordingQueue 使用独立线程写入 RecordingWriter。生产者只复制载荷到有界队列，队列上限为 2,048 块和 64 MiB。队列满、载荷过大或磁盘写入失败时返回失败并累计 dropped，业务通道不会等待磁盘。当前还没有把 dropped 自动编码为 Gap 块，实时链路接入时必须补上这一步。
+RecordingQueue 使用独立线程写入 RecordingWriter。生产者只复制载荷到有界队列，队列上限为 2,048 块和 64 MiB。队列满、载荷过大或磁盘写入失败时返回失败并累计 dropped，业务通道不会等待磁盘。RecordingController 为每次成功录制生成单调序号，并在后续可入队时补写 Gap 块，记录被丢弃的数量和原因。
+
+桌面端的“录制”菜单提供开始和停止操作。首版一次只绑定当前选中的设备，元数据写入会话 ID、架构、采集器版本和用户提供的设备别名，不写入 SSH 地址、密码、私钥、源码或 ELF。停止时等待有界队列排空并原子封存文件，磁盘失败会给出明确错误。
 
 ## 时间索引
 
@@ -34,14 +36,14 @@ RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBo
 
 ## 当前接入边界
 
-本阶段已为三条实时数据链路提供原始回调，但尚未把它们接入 Writer：
+本阶段已把三条实时数据链路接入 RecordingController 和 RecordingQueue：
 
-- Session 的系统 protobuf 快照。rawFrame 在 SSH 工作线程上于 LiveModel 校验成功后触发，消费者必须快速复制或入队。
-- DebugPage 的 EWF1 高速 Watch 批次。rawFastBlock 在 GUI 线程上于 FastHistory 接收前触发，消费者不得执行磁盘写入。
-- PointPanel 的点事件 JSON 和 FrameHistory 配置。rawEvent 在 GUI 线程上于 JSON 解析前触发，消费者不得阻塞界面。
+- Session 的系统 protobuf 快照。rawFrame 在 SSH 工作线程上于 LiveModel 校验成功后触发，直接进入有界队列。
+- DebugPage 的 EWF1 高速 Watch 批次。rawFastBlock 在 GUI 线程上于 FastHistory 校验成功后触发，设备时间取本批次最后一个有效行。
+- PointPanel 的点事件 JSON 和 FrameHistory 配置。rawEvent 在 GUI 线程上于 JSON 解码后触发，事件批次取第一个事件的设备时间，握手和配置帧的时间为 0。
 
-因此当前不会声称已经能从桌面端点击开始录制，也不会声称已经能离线打开 M12.2 双帧比较。下一步需要把三类回调绑定到每个调试会话的 RecordingQueue，补充脱敏会话配置、断线和丢块 Gap 记录，再接入 ReplaySource 和只读离线工作区。
+当前可以从桌面端点击开始录制并封存 EWREC1 文件，但还不能在桌面端直接打开并回放 M12.2 双帧比较。下一步是接入 ReplaySource、断线结束标记和只读离线工作区。
 
 ## 验证
 
-Windows Release 下非集成 ctest 为 24/24 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存和 Session rawFrame 回调。WSL2 的 Linux 采集器回归为 12/12 通过。本基础层尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。
+Windows Release 下非集成 ctest 为 24/24 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调。WSL2 的 Linux 采集器回归为 12/12 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。

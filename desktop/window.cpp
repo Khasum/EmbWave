@@ -4,11 +4,13 @@
 #include "connect_dialog.h"
 #include "health_panel.h"
 #include "debug_page.h"
+#include "recording.h"
 #include "widgets.h"
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCloseEvent>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QUuid>
 #include <QComboBox>
@@ -28,6 +30,8 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QJsonObject>
+#include <atomic>
 #include <algorithm>
 #include <array>
 
@@ -146,6 +150,8 @@ struct Window::Impl : QObject {
     DemoSource source;
     Snapshot displayed;
     QList<Session*> sessions;
+    RecordingController recording;
+    std::atomic<Session*> recordingSession{nullptr};
     QHash<int, QString> demoInterfaces;
     bool live=false;
     const bool testing=qApp->property("testMode").toBool();
@@ -177,6 +183,7 @@ struct Window::Impl : QObject {
     HealthPanel *health=nullptr;
     QPlainTextEdit *log=nullptr;
     QAction *disconnectAll=nullptr;
+    QAction *recordStart=nullptr, *recordStop=nullptr;
 
     explicit Impl(Window *w):QObject(w),window(w) {
         w->setWindowIcon(waveIcon());
@@ -314,6 +321,15 @@ struct Window::Impl : QObject {
         auto *file=w->menuBar()->addMenu("文件");
         file->addAction("添加 SSH 设备",add,&QPushButton::click)->setShortcut(QKeySequence("Ctrl+N"));
         file->addAction("退出",w,&QWidget::close);
+        auto *capture=w->menuBar()->addMenu("录制");
+        recordStart=capture->addAction("开始录制",this,[this]{startRecording();});
+        recordStop=capture->addAction("停止录制",this,[this]{stopRecording(true);});
+        capture->addSeparator();
+        capture->addAction("录制目录",this,[this]{
+            const auto path=recording.path();
+            QMessageBox::information(window,"录制状态",path.isEmpty()?QStringLiteral("当前没有活动录制"):
+                                     QStringLiteral("当前录制文件\n%1").arg(path));
+        });
         auto *deviceMenu=w->menuBar()->addMenu("设备");
         deviceMenu->addAction("上一台设备",this,[this]{cycleDevice(-1);})->setShortcut(QKeySequence("Ctrl+PgUp"));
         deviceMenu->addAction("下一台设备",this,[this]{cycleDevice(1);})->setShortcut(QKeySequence("Ctrl+PgDown"));
@@ -353,6 +369,7 @@ struct Window::Impl : QObject {
             if (live && !pause->isChecked()) { sync(); render(); }
         });
         applyTheme(testing || settings.value("dark",true).toBool());
+        updateRecordingActions();
         if(!testing) loadProfiles();
         switchMode(!sessions.isEmpty());
         connect(&timer,&QTimer::timeout,this,[this]{
@@ -364,9 +381,11 @@ struct Window::Impl : QObject {
     }
 
     ~Impl() override {
+        stopRecording(false);
         // Let managed collectors shut down concurrently before QObject destroys
         // each session and joins its worker.
         for (auto *session:sessions) {
+            session->rawFrame={};
             session->changed={};
             if (session->active()) session->stop();
         }
@@ -411,6 +430,71 @@ struct Window::Impl : QObject {
         if (selected<workspaces.size()) workspaceArea->ensureWidgetVisible(workspaces.at(selected),0,1);
     }
 
+    void updateRecordingActions() {
+        if (!recordStart || !recordStop) return;
+        recordStart->setEnabled(live && !recording.active());
+        recordStop->setEnabled(recording.active());
+        recordStart->setText(recording.active()?"录制中":"开始录制");
+    }
+
+    void record(RecordingKind kind,const QByteArray &payload,quint64 deviceNs) {
+        if (!recording.active()) return;
+        if (recording.push(kind,payload,deviceNs)) return;
+        const auto failure=recording.failure();
+        if (failure.isEmpty()) return;
+        QMetaObject::invokeMethod(this,[this,failure] {
+            if (!recording.active()) return;
+            stopRecording(false);
+            status->setText("录制已停止 · "+failure);
+            updateRecordingActions();
+        },Qt::QueuedConnection);
+    }
+
+    void startRecording() {
+        if (!live || current<0 || current>=sessions.size()) {
+            QMessageBox::information(window,"开始录制","请先连接并选择一台 Linux 设备。");
+            return;
+        }
+        const auto defaultName=QDir::current().filePath(
+            "embwave-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss")+".ewr");
+        const auto path=QFileDialog::getSaveFileName(window,"开始 EmbWave 录制",defaultName,
+                                                      "EmbWave recording (*.ewr)");
+        if (path.isEmpty()) return;
+        auto *session=sessions.at(current);
+        const auto &device=session->device();
+        QJsonObject metadata{{"format","EWREC1"},{"application","EmbWave"},
+            {"version",releaseName},{"scope","current-device"},
+            {"sessionId",device.sessionId},{"arch",device.arch},
+            {"collectorVersion",device.collectorVersion},
+            {"deviceAlias",session->profile().alias}};
+        QString error;
+        if (!recording.start(path,metadata,error)) {
+            QMessageBox::warning(window,"无法开始录制",error);
+            return;
+        }
+        recordingSession.store(session,std::memory_order_release);
+        status->setText("录制中 · "+QFileInfo(path).fileName());
+        updateRecordingActions();
+    }
+
+    void stopRecording(bool notify) {
+        if (!recording.active()) {
+            updateRecordingActions();
+            return;
+        }
+        recordingSession.store(nullptr,std::memory_order_release);
+        QString error;
+        const auto path=recording.path();
+        const auto dropped=recording.dropped();
+        const bool ok=recording.stop(error);
+        updateRecordingActions();
+        if (!notify) return;
+        QString message=ok?QString("录制已封存\n%1").arg(path):
+                         QString("录制未完整封存\n%1").arg(error);
+        if (dropped) message+=QString("\n丢弃块 %1，已尽量写入 Gap 记录").arg(dropped);
+        QMessageBox::information(window,ok?"录制完成":"录制异常",message);
+    }
+
     void resetPages(bool keepDashboard, bool keepProcess) {
         if (debug) pages->removeWidget(debug);
         if (keepDashboard) pages->removeWidget(dashboard);
@@ -423,6 +507,14 @@ struct Window::Impl : QObject {
         pages->addWidget(dashboard);
         if (!debug) debug=new DebugPage;
         pages->addWidget(debug);
+        debug->rawFastBlock=[this](Session *session,const QByteArray &payload,quint64 deviceNs) {
+            if (recordingSession.load(std::memory_order_acquire)!=session) return;
+            record(RecordingKind::FastEwf,payload,deviceNs);
+        };
+        debug->rawPointEvent=[this](Session *session,const QByteArray &payload,quint64 deviceNs) {
+            if (recordingSession.load(std::memory_order_acquire)!=session) return;
+            record(RecordingKind::PointJson,payload,deviceNs);
+        };
         if (!keepDashboard) {
             const auto dir=QFileInfo(settings.fileName()).absoluteDir();
             const auto file=testing ? QString() : dir.filePath(live?"dashboards.json":"dashboards-demo.json");
@@ -493,6 +585,7 @@ struct Window::Impl : QObject {
     }
 
     void switchMode(bool real, int index=0) {
+        if (recording.active()) stopRecording(false);
         const bool keepDashboard=live && real && !sessions.isEmpty();
         const bool appended=keepDashboard && sessions.size()>displayed.devices.size();
         if (live && !real) for (auto *session:sessions) session->setTracked({});
@@ -586,6 +679,10 @@ struct Window::Impl : QObject {
     Session *makeSession(const Profile &p,QString id={}) {
         auto *session=new Session(p,this);
         session->setProperty("profileId",id.isEmpty()?QUuid::createUuid().toString(QUuid::WithoutBraces):id);
+        session->rawFrame=[this,session](const QByteArray &payload,quint64 deviceNs) {
+            if (recordingSession.load(std::memory_order_acquire)!=session) return;
+            record(RecordingKind::Snapshot,payload,deviceNs);
+        };
         session->changed=[this,session]{
             if (logDialog && logDialog->isVisible() && live && session==sessions.at(current)) updateLog();
             if (!live) {
@@ -711,6 +808,7 @@ struct Window::Impl : QObject {
     void chooseDevice(int i) {
         if(i<0 || i>=devices.size()) return;
         if (pages->currentIndex()==2 && !dashboard->requestLeave()) {render();return;}
+        if (recording.active() && i!=current) stopRecording(false);
         current=i;
         navigate(pages->currentIndex()==2 ? 0 : pages->currentIndex());
         if (logDialog && logDialog->isVisible()) updateLog();

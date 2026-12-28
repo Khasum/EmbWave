@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QSaveFile>
 #include <QtEndian>
 #include <algorithm>
@@ -352,6 +353,94 @@ quint64 RecordingQueue::dropped() const {
 QString RecordingQueue::failure() const {
     std::lock_guard lock(mutex_);
     return failure_;
+}
+
+bool RecordingQueue::active() const {
+    std::lock_guard lock(mutex_);
+    return active_ && !stopping_ && !failed_;
+}
+
+RecordingController::~RecordingController() {
+    QString ignored;
+    stop(ignored);
+}
+
+bool RecordingController::start(const QString &path,const QJsonObject &metadata,QString &error) {
+    std::lock_guard lock(mutex_);
+    error.clear();
+    if (active_) {
+        error=QStringLiteral("录制已经启动");
+        return false;
+    }
+    if (!queue_.start(path,metadata,error)) return false;
+    path_=path;
+    sequence_=lastWritten_=pendingDrops_=0;
+    active_=true;
+    return true;
+}
+
+bool RecordingController::enqueueGapLocked(quint64 deviceNs) {
+    if (!pendingDrops_) return true;
+    QJsonObject gap{{"dropped",QString::number(pendingDrops_)},
+                    {"after",QString::number(lastWritten_)},
+                    {"reason",QStringLiteral("bounded-recording-queue")}};
+    const auto payload=QJsonDocument(gap).toJson(QJsonDocument::Compact);
+    const auto sequence=++sequence_;
+    if (!queue_.enqueue(RecordingKind::Gap,sequence,deviceNs,payload)) return false;
+    lastWritten_=sequence;
+    pendingDrops_=0;
+    return true;
+}
+
+bool RecordingController::push(RecordingKind kind,const QByteArray &payload,
+                               quint64 deviceNs,quint8 flags) {
+    std::lock_guard lock(mutex_);
+    if (!active_ || !queue_.active()) return false;
+    if (!enqueueGapLocked(deviceNs)) {
+        ++pendingDrops_;
+        return false;
+    }
+    const auto sequence=++sequence_;
+    if (!queue_.enqueue(kind,sequence,deviceNs,payload,flags)) {
+        ++pendingDrops_;
+        return false;
+    }
+    lastWritten_=sequence;
+    return true;
+}
+
+bool RecordingController::stop(QString &error) {
+    std::lock_guard lock(mutex_);
+    error.clear();
+    if (!active_) {
+        error=queue_.failure();
+        return error.isEmpty();
+    }
+    if (pendingDrops_) enqueueGapLocked(0);
+    const bool ok=queue_.stop(error);
+    if (error.isEmpty()) error=queue_.failure();
+    active_=false;
+    return ok && error.isEmpty();
+}
+
+bool RecordingController::active() const {
+    std::lock_guard lock(mutex_);
+    return active_;
+}
+
+quint64 RecordingController::dropped() const {
+    std::lock_guard lock(mutex_);
+    return queue_.dropped();
+}
+
+QString RecordingController::failure() const {
+    std::lock_guard lock(mutex_);
+    return queue_.failure();
+}
+
+QString RecordingController::path() const {
+    std::lock_guard lock(mutex_);
+    return path_;
 }
 
 } // namespace monitor

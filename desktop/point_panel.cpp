@@ -1020,8 +1020,18 @@ struct PointPanel::Impl : QObject {
         queryNext();
     }
     void accept(const QByteArray &frame) {
-        if (host->rawEvent) host->rawEvent(frame);
         const auto obj=QJsonDocument::fromJson(frame).object();
+        quint64 deviceNs=0;
+        const auto events=obj["events"].toArray();
+        if (!events.isEmpty()) {
+            const auto row=events.first().toArray();
+            bool ok=false;
+            if (!row.isEmpty()) {
+                deviceNs=row.at(0).toString().toULongLong(&ok);
+                if (!ok) deviceNs=0;
+            }
+        }
+        if (host->rawEvent) host->rawEvent(frame,deviceNs);
         const auto type=obj["type"].toString();
         if (type=="idle") return;
         if (type=="error") return failed(obj["message"].toString("设备不支持该采集请求"));

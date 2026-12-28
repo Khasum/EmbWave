@@ -32,6 +32,7 @@ public:
     const QList<FastVariable> &variables() const {return vars_;}
     const QList<int> &selected() const {return ids_;}
     qint64 lastUs() const {return lastNs_/1000;}
+    quint64 lastDeviceNs() const {return lastNs_;}
     qint64 firstUs() const;
     quint64 samples() const {return samples_;}
     quint64 missed() const {return missed_;}

@@ -6,6 +6,7 @@
 #include <QList>
 #include <QString>
 #include <QtGlobal>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -90,6 +91,7 @@ public:
     bool stop(QString &error);
     quint64 dropped() const;
     QString failure() const;
+    bool active() const;
     static constexpr qsizetype maxItems=2048;
     static constexpr qsizetype maxBytes=64*1024*1024;
 
@@ -110,6 +112,35 @@ private:
     QString failure_;
     std::thread worker_;
     RecordingWriter writer_;
+};
+
+// Adds stream sequencing and explicit Gap records above RecordingQueue. The
+// push path only serializes short metadata and copies into the bounded queue.
+// It never performs file I/O on the caller's thread.
+class RecordingController final {
+public:
+    RecordingController() = default;
+    ~RecordingController();
+    RecordingController(const RecordingController &) = delete;
+    RecordingController &operator=(const RecordingController &) = delete;
+
+    bool start(const QString &path,const QJsonObject &metadata,QString &error);
+    bool push(RecordingKind kind,const QByteArray &payload,quint64 deviceNs=0,quint8 flags=0);
+    bool stop(QString &error);
+    bool active() const;
+    quint64 dropped() const;
+    QString failure() const;
+    QString path() const;
+
+private:
+    bool enqueueGapLocked(quint64 deviceNs);
+    mutable std::mutex mutex_;
+    RecordingQueue queue_;
+    QString path_;
+    quint64 sequence_=0;
+    quint64 lastWritten_=0;
+    quint64 pendingDrops_=0;
+    bool active_=false;
 };
 
 } // namespace monitor

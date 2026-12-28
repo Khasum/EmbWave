@@ -193,6 +193,9 @@ struct DebugPage::Impl : QObject {
             return owner && owner->device().sessionId==connectionId && owner->debugConfig(key,cfg);
         };
         point->stateChanged=[this]{controls();};
+        point->rawEvent=[this](const QByteArray &payload,quint64 deviceNs) {
+            if (page->rawPointEvent) page->rawPointEvent(owner,payload,deviceNs);
+        };
         addDock("debugWatchDock","采集配置",side,Qt::RightDockWidgetArea);
         addDock("debugScopeDock","数据视图",lower,Qt::BottomDockWidgetArea);
         dockArea->resizeDocks({panels[0],panels[1]},{740,387},Qt::Horizontal);
@@ -634,8 +637,8 @@ struct DebugPage::Impl : QObject {
 
     void accept(QByteArrayView bytes) {
         if (bytes.startsWith("EWF1")) {
-            if (page->rawFastBlock) page->rawFastBlock(bytes.toByteArray());
             if (!live.ingest(bytes)) return finish("高速批次无效或序号不连续，已停止以保护历史记录");
+            if (page->rawFastBlock) page->rawFastBlock(owner,bytes.toByteArray(),live.lastDeviceNs());
             dirty=true;
             if (live.complete()) single=false;
             return;
