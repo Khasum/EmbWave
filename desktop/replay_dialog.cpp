@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <QDesktopServices>
+#include <QComboBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -21,6 +22,7 @@
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QToolButton>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QSet>
@@ -52,6 +54,8 @@ struct ReplayDialog::Impl : QObject {
     QLineEdit *time=new QLineEdit;
     QPushButton *previous=new QPushButton("上一条");
     QPushButton *next=new QPushButton("下一条");
+    QPushButton *playPause=new QPushButton("播放");
+    QComboBox *playSpeed=new QComboBox;
     QPushButton *latest=new QPushButton("回到最新");
     QPushButton *compare=new QPushButton("双帧对比…");
     std::unique_ptr<PointGroup> compareGroup;
@@ -59,6 +63,8 @@ struct ReplayDialog::Impl : QObject {
     int watchWindowMs=10000;
     QSet<int> watchVisibleIds;
     bool watchVisibilityReady=false;
+    QTimer *playTimer=nullptr;
+    bool playing=false;
 
     void openSourceAt(const QString &tag) {
         const auto site=decoder.sourceSites().value(tag);
@@ -220,6 +226,41 @@ struct ReplayDialog::Impl : QObject {
         }
     }
 
+    void setPlaying(bool enabled) {
+        if (enabled && (source.size()<=0 || source.position()+1>=source.size()))
+            enabled=false;
+        playing=enabled;
+        if (!playing) {
+            if (playTimer) playTimer->stop();
+            playPause->setText("播放");
+            playPause->setEnabled(source.size()>0 && source.position()+1<source.size());
+            return;
+        }
+        playPause->setText("暂停");
+        if (playTimer) playTimer->start(1);
+    }
+
+    void playStep() {
+        if (!playing) return;
+        const auto *before=source.current();
+        const quint64 beforeNs=before?before->deviceNs:0;
+        RecordingEntry entry;
+        if (!source.next(entry)) {
+            setPlaying(false);
+            return;
+        }
+        refresh(entry.sequence);
+        if (source.position()+1>=source.size()) {
+            setPlaying(false);
+            return;
+        }
+        if (!playing) return;
+        const quint64 deltaNs=entry.deviceNs>beforeNs && beforeNs ? entry.deviceNs-beforeNs : 1000000ULL;
+        const double speed=std::max(0.01,playSpeed->currentData().toDouble());
+        const int delay=std::clamp(qRound(double(deltaNs)/1000000.0/speed),1,2000);
+        playTimer->start(delay);
+    }
+
     explicit Impl(ReplayDialog *d,QString p):QObject(d),dialog(d),path(std::move(p)) {
         dialog->setWindowTitle("EmbWave · 离线录制");
         dialog->resize(980,620);
@@ -303,6 +344,18 @@ struct ReplayDialog::Impl : QObject {
         auto *bar=new QHBoxLayout;
         bar->addWidget(previous);
         bar->addWidget(next);
+        playPause->setObjectName("replayPlayPause");
+        playPause->setToolTip("按录制中相邻设备时间推进，点击暂停");
+        bar->addWidget(playPause);
+        playSpeed->setObjectName("replayPlaySpeed");
+        playSpeed->addItem("0.25×",0.25);
+        playSpeed->addItem("0.5×",0.5);
+        playSpeed->addItem("1×",1.0);
+        playSpeed->addItem("2×",2.0);
+        playSpeed->addItem("4×",4.0);
+        playSpeed->setCurrentIndex(2);
+        playSpeed->setToolTip("离线播放速度，按相邻设备时间缩放");
+        bar->addWidget(playSpeed);
         compare->setObjectName("replayFrameCompare");
         compare->setToolTip("比较已重建帧的阶段时间和变量值");
         compare->setEnabled(false);
@@ -316,6 +369,8 @@ struct ReplayDialog::Impl : QObject {
         latest->setObjectName("replayLatest");
         latest->setToolTip("跳到录制文件的最后一个记录块，并把 Watch 视窗跟随到最新设备时间");
         bar->insertWidget(3,latest);
+        playTimer=new QTimer(this);
+        playTimer->setSingleShot(true);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         outer->addWidget(status);
@@ -326,6 +381,11 @@ struct ReplayDialog::Impl : QObject {
         connect(next,&QPushButton::clicked,this,[this]{
             RecordingEntry entry;
             if (source.next(entry)) refresh(entry.sequence);
+        });
+        connect(playPause,&QPushButton::clicked,this,[this] { setPlaying(!playing); });
+        connect(playTimer,&QTimer::timeout,this,[this] { playStep(); });
+        connect(playSpeed,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] {
+            if (playing && playTimer) playTimer->start(1);
         });
         connect(latest,&QPushButton::clicked,this,[this] {
             if (source.size()<=0) return;
@@ -409,6 +469,8 @@ struct ReplayDialog::Impl : QObject {
             status->setText(error);
             previous->setEnabled(false);
             next->setEnabled(false);
+            playPause->setEnabled(false);
+            playSpeed->setEnabled(false);
             seek->setEnabled(false);
             return;
         }
@@ -455,6 +517,8 @@ struct ReplayDialog::Impl : QObject {
         refreshOfflinePanels(source.size()>0 ? source.entries().first().deviceNs : 0,false);
         previous->setEnabled(false);
         next->setEnabled(source.size()>0);
+        playPause->setEnabled(source.size()>1);
+        playSpeed->setEnabled(source.size()>1);
         latest->setEnabled(source.size()>0);
         if (source.size()>0) {
             RecordingEntry entry;
@@ -474,6 +538,7 @@ struct ReplayDialog::Impl : QObject {
         }
         previous->setEnabled(source.position()>0);
         next->setEnabled(source.position()+1<source.size());
+        playPause->setEnabled(source.size()>0 && (playing || source.position()+1<source.size()));
         latest->setEnabled(source.size()>0 && source.position()+1<source.size());
         const auto *entry=source.current();
         if (!entry) return;

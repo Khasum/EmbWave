@@ -3,6 +3,7 @@
 #include "watch_chart.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -83,8 +84,17 @@ int main(int argc,char **argv) {
     auto *sources=dialog.findChild<QTableWidget *>("replaySourceTable");
     auto *compare=dialog.findChild<QPushButton *>("replayFrameCompare");
     auto *latest=dialog.findChild<QPushButton *>("replayLatest");
-    CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchCursor && watchCursor->text().contains("游标 A") && watchRange && watchRange->text().contains("区间统计将在") && watchVariables && watchVariables->text()=="变量 1/1" && watchVariables->menu() && points && timeline && sources && compare && latest && latest->isEnabled() && !compare->isEnabled() &&
+    auto *play=dialog.findChild<QPushButton *>("replayPlayPause");
+    auto *speed=dialog.findChild<QComboBox *>("replayPlaySpeed");
+    CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchCursor && watchCursor->text().contains("游标 A") && watchRange && watchRange->text().contains("区间统计将在") && watchVariables && watchVariables->text()=="变量 1/1" && watchVariables->menu() && points && timeline && sources && compare && latest && latest->isEnabled() && play && play->isEnabled() && speed && speed->count()==5 && speed->currentText()=="1×" && !compare->isEnabled() &&
           points->columnCount()==7 && points->rowCount()==0);
+    const int startRow=table->currentRow();
+    play->click();
+    for (int i=0;i<20 && table->currentRow()<=startRow;++i) QTest::qWait(5);
+    CHECK(table->currentRow()>startRow);
+    CHECK(play->text()=="暂停");
+    play->click();
+    CHECK(play->text()=="播放");
     QAction *variableAction=nullptr;
     for (auto *action:watchVariables->menu()->actions())
         if (action->isCheckable()) { variableAction=action; break; }
