@@ -14,6 +14,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextBlock>
 #include <QThreadPool>
 #include <QTimer>
 #include <QTreeWidget>
@@ -144,7 +145,19 @@ int main(int argc,char **argv)
     auto *search=view.findChild<QLineEdit*>("sourceSearch");
     auto *open=view.findChild<QPushButton*>("sourceExternal");
     auto *reload=view.findChild<QPushButton*>("sourceReload");
+    auto *mark=view.findChild<QPushButton*>("sourceSetPoint");
+    auto *gutter=view.findChild<QWidget*>("sourceGutter");
     CHECK(mapping && code && options && asmRows && status && badge && search && open && reload);
+    CHECK(mark && gutter && !mark->isEnabled());
+    QList<SourcePoint> requests;
+    view.pointRequested=[&](const SourcePoint &p) {
+        requests.append(p);
+        view.setPoint(p,false);
+    };
+    auto diamond=[&](int line) {
+        QTextCursor at(code->document()->findBlockByNumber(line-1));
+        QTest::mouseClick(gutter,Qt::LeftButton,{},QPoint(9,code->cursorRect(at).center().y()));
+    };
     auto configure=[&](bool ssh){
         bool ok=false;
         QTimer::singleShot(0,&view,[&]{
@@ -164,14 +177,34 @@ int main(int argc,char **argv)
     };
     view.setTarget("/target/app","/target/app.debug","a100",mock,"device-1");
     CHECK(QTest::qWaitFor([&]{return mapping->isEnabled();}));
-    CHECK(code->toPlainText().isEmpty() && !open->isEnabled());
+    CHECK(code->toPlainText().isEmpty() && !open->isEnabled() && !mark->isEnabled());
     CHECK(configure(false));
     CHECK(QTest::qWaitFor([&]{return code->toPlainText()==QString::fromUtf8(contents);}));
     CHECK(code->isReadOnly() && badge->text().contains("已验证"));
     CHECK(options->count()==3 && !options->currentData().isValid());
-    view.findChild<QPushButton*>("sourceShowAsm")->click();
+    CHECK(!mark->isEnabled());
+    diamond(2);
+    CHECK(requests.isEmpty() && !mark->isEnabled());
+    CHECK(view.findChild<QPushButton*>("sourceShowAsm")->isChecked());
     CHECK(asmRows->topLevelItemCount()==2);
     asmRows->itemDoubleClicked(asmRows->topLevelItem(0),1);
+    CHECK(requests.isEmpty() && mark->isEnabled());
+    code->moveCursor(QTextCursor::Right);
+    CHECK(options->currentData().toULongLong()==0x401000 && mark->isEnabled());
+    mark->click();
+    CHECK(requests.size()==1);
+    const auto first=requests.first();
+    CHECK(first.line==2 && first.path==path && first.pc==0x401000 && first.offset==0x1000);
+    CHECK(first.verified && first.instruction.contains("push") && view.canArm(first));
+    CHECK(mark->text().contains("已选"));
+    view.setPoint(first,true);
+    CHECK(!mark->isEnabled() && mark->text().contains("采集中"));
+    diamond(3);
+    CHECK(requests.size()==1 && !mark->isEnabled());
+    view.setPoint(first,false);
+    diamond(3);
+    CHECK(requests.size()==2 && requests.last().line==3 && requests.last().offset==0x1008);
+    CHECK(!view.canArm(first) && view.canArm(requests.last()));
     CHECK(asmRows->topLevelItemCount()==6);
     auto *item=asmRows->topLevelItem(3);
     CHECK(item->text(1)=="0x100c");
@@ -179,20 +212,29 @@ int main(int argc,char **argv)
     CHECK(code->textCursor().blockNumber()==2);
     search->setText(":1");
     QTest::keyClick(search,Qt::Key_Return);
-    CHECK(status->text().contains("无指令映射"));
+    CHECK(status->text().contains("无指令映射") && !mark->isEnabled() && view.canArm(requests.last()));
     CHECK(input.open(QIODevice::Append));
     input.write("// updated");
     input.close();
+    CHECK(!view.canArm(requests.last()));
     reload->click();
     CHECK(QTest::qWaitFor([&]{return badge->text().contains("不一致");}));
-    CHECK(!open->isEnabled() && asmRows->topLevelItemCount()==0);
+    CHECK(!open->isEnabled() && asmRows->topLevelItemCount()==0 && !mark->isEnabled());
+    diamond(3);
+    CHECK(requests.size()==2);
     CHECK(configure(true));
     CHECK(QTest::qWaitFor([&]{return badge->text().contains("已验证");}));
     CHECK(code->toPlainText()==QString::fromUtf8(contents));
+    CHECK(!mark->isEnabled() && !view.canArm(requests.last()));
+    options->setCurrentIndex(2);
+    CHECK(mark->isEnabled());
+    mark->click();
+    CHECK(requests.size()==3 && requests.last().pc==0x401004 && view.canArm(requests.last()));
     auto screen=qEnvironmentVariable("EMBWAVE_TEST_SCREENSHOTS");
     if (!screen.isEmpty()) CHECK(view.grab().save(QDir(screen).filePath("source-view.png")));
 
     view.setTarget("/target/app",{},"a100",mock,"device-2");
+    CHECK(!view.canArm(requests.last()) && !mark->isEnabled());
     CHECK(QTest::qWaitFor([&]{return mapping->isEnabled();}));
     CHECK(!open->isEnabled() && code->toPlainText().isEmpty());
     view.setTarget("/target/app",{},"a100",mock,"device-1");
@@ -219,6 +261,34 @@ int main(int argc,char **argv)
     reload->click();
     CHECK(QTest::qWaitFor([&]{return badge->text().contains("两端一致 · 构建未验证");}));
     CHECK(open->isEnabled());
+    diamond(3);
+    CHECK(requests.size()==4 && !requests.last().verified && status->text().contains("未验证"));
+    CHECK(view.canArm(requests.last()));
+    view.setPoint({},false);
+    CHECK(!view.canArm(requests.last()));
+    // Unverified remote files may change even without a local file watcher.
+    std::atomic<bool> remoteChanged=false;
+    view.setTarget("/target/app",{},"aaaabbbb",[&](const SourceRequest &r){
+        if (r.op==SourceOp::RawLines) return SourceReply{};
+        if (r.op==SourceOp::ReadFile && remoteChanged.load()) return SourceReply{contents+"// changed",{}};
+        return mock(r);
+    },"device-1");
+    CHECK(QTest::qWaitFor([&]{return mapping->isEnabled();}));
+    CHECK(configure(true));
+    CHECK(QTest::qWaitFor([&]{return open->isEnabled();}));
+    diamond(3);
+    CHECK(requests.size()==5 && view.canArm(requests.last()));
+    remoteChanged=true;
+    reload->click();
+    CHECK(QTest::qWaitFor([&]{return code->toPlainText().contains("// changed");}));
+    CHECK(!view.canArm(requests.last()));
+    view.setTarget("/target/app",{},"a100",[](const SourceRequest &r){
+        if (r.op==SourceOp::Segments) return SourceReply{};
+        return mock(r);
+    },"device-1");
+    CHECK(QTest::qWaitFor([&]{return open->isEnabled();}));
+    diamond(3);
+    CHECK(!mark->isEnabled() && requests.size()==5);
     view.setTarget("/target/app","/target/file.debug","aa222222",[](const SourceRequest &r){
         if (r.op==SourceOp::Segments) return SourceReply{{},"Build ID 不匹配",true};
         return mock(r);

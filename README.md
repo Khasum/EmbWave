@@ -4,13 +4,17 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.3.0 · M10 调试工作区**　在进程管理页选择获准调试的 C/C++ 进程，打开 **调试工作区**。可映射本地或远端源码、核对汇编、订阅最多 8 路变量、暂停回看和测量时间差。默认 100 Hz，可切换 1 kHz，5/10 kHz 为实验档。无需修改业务源码，须具备匹配调试信息和读取权限。[试用与实测](docs/m10-workspace.md) · [性能与扰动](docs/m10-performance.md) · [M9 变量波形](docs/m9-watch.md)
+**V0.4.0 · M11.1 源码行采集点**　在 Windows 调试工作区选中源码行、指令和线程，通过 Linux Perf 硬件执行断点记录命中。可实时查看事件、间隔、CPU、命中和缺失，支持每 N 次抽样、暂停显示、卸载后回看。无需修改业务源码或启用 Uprobe。每次命中会影响执行时序。本阶段采集事件元数据，尚不提供命中时的局部变量快照。[单点实测与复现](docs/m111-source-points.md) · [M11.0 硬件评估](docs/m11-hardware-breakpoints.md)
+
+![Windows 调试工作区通过 SSH 显示 Orin 上指定线程的硬件断点事件](docs/m111/orin-point.png)
+
+**M10 调试工作区**　在进程管理页选择获准调试的 C/C++ 进程，打开 **调试工作区**。可映射本地或远端源码、核对汇编、订阅最多 8 路变量、暂停回看和测量时间差。默认 100 Hz，可切换 1 kHz，5/10 kHz 为实验档。无需修改业务源码，须具备匹配调试信息和读取权限。[试用与实测](docs/m10-workspace.md) · [性能与扰动](docs/m10-performance.md) · [M9 变量波形](docs/m9-watch.md)
 
 ![Windows 通过 SSH 读取 Orin 的示例程序，工作区显示源码、Watch 和三路波形](docs/m10/orin-workspace.png)
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
-**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了 9 张界面效果图、采集与源码映射方案、连续时间线交互及分阶段验收场景。已交付范围见 M10 试用记录。源码探针、跨线程时间线和离线回放仍在规划中。
+**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了 9 张界面效果图、采集与源码映射方案、连续时间线交互及分阶段验收场景。局部变量快照、多点关联、跨线程时间线和离线回放仍在规划中。
 
 [M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 
@@ -18,13 +22,13 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 ## 连接 Linux 设备
 
-1. 启动本地试用目录下的 `dist\EmbWave-0.3.0-M10-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+1. 启动本地试用目录下的 `dist\EmbWave-0.4.0-M11.1-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
 2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
 3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
 5. 网络中断后按配置重连。使用 **连接记录** 查看当前设备的状态变化。点击 **断开连接** 结束单台采集，或从 **设备** 菜单断开全部 SSH 连接。保存的设备配置不含密码和口令，重开应用需主动连接。
 
-通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M10 使用版本 0.3.0，常规监控走快照协议 v1，波形使用独立只读通道。请勿混用旧版二进制。
+通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M11.1 使用版本 0.4.0，系统快照、周期波形和单点事件分别走独立通道。请勿混用旧版二进制。
 
 ## 离线演示
 
@@ -72,7 +76,7 @@ ctest --test-dir build --output-on-failure
 
 ```powershell
 .\packaging\stage-mingw.ps1
-.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.3.0-M10-Windows-x64.zip
+.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.4.0-M11.1-Windows-x64.zip
 ```
 
 解压完整目录后按 **F1** 查看使用指南，**帮助 → 第三方组件** 可查依赖和许可材料。解压目录内的 `verify-portable.ps1` 会检查文件清单、完整性和离线启动。另有[可选的 Windows 沙盒验收方法](docs/m8-sandbox.md)。源代码采用 [MIT 许可证](LICENSE)，依赖保留各自的许可。

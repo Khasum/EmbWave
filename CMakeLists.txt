@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EmbWave VERSION 0.3.0 LANGUAGES CXX)
-set(EMBWAVE_MILESTONE "M10")
+project(EmbWave VERSION 0.4.0 LANGUAGES CXX)
+set(EMBWAVE_MILESTONE "M11.1")
 include(CTest)
 
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
@@ -30,6 +30,10 @@ if(EMBWAVE_BUILD_COLLECTOR)
             add_test(NAME hw_breakpoint_line COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/hw_breakpoint_line.py")
             set_tests_properties(hw_breakpoint_line PROPERTIES TIMEOUT 45 LABELS hardware)
+            add_test(NAME point_live COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/point_live.py"
+                $<TARGET_FILE:embwave-collector> $<TARGET_FILE:point-pipeline>)
+            set_tests_properties(point_live PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 LABELS hardware)
         endif()
     endif()
 endif()
@@ -80,6 +84,8 @@ add_library(monitor_ui STATIC
     desktop/watch_chart.cpp
     desktop/watch_dialog.cpp
     desktop/debug_page.cpp
+    desktop/point_panel.cpp
+    desktop/point_history.cpp
     desktop/fast_history.cpp
     desktop/source_view.cpp
     desktop/source_index.cpp
@@ -137,6 +143,13 @@ if(BUILD_TESTING)
     target_link_libraries(demo_test PRIVATE demo_source)
     add_test(NAME demo_source_test COMMAND demo_test)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    add_executable(point_history_test tests/point_history_test.cpp)
+    target_link_libraries(point_history_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME point_history COMMAND point_history_test)
+    add_executable(point_ui_live tests/point_ui_live.cpp)
+    target_link_libraries(point_ui_live PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME point_ui_live COMMAND point_ui_live -platform offscreen)
+    set_tests_properties(point_ui_live PROPERTIES TIMEOUT 125 SKIP_RETURN_CODE 77 LABELS integration)
     add_executable(fast_history_test tests/fast_history_test.cpp)
     target_link_libraries(fast_history_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME fast_history COMMAND fast_history_test)

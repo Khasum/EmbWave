@@ -19,6 +19,7 @@ struct SshConfig {
     qint64 watchStart = 0;
     QString watchBoot;
     bool watchInfo = false; // Read-only identity and capability preflight.
+    bool point = false; // Independent, explicitly armed Perf session.
 };
 
 struct SshCallbacks {

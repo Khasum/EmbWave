@@ -1,4 +1,5 @@
 #include "sampler.h"
+#include "point.h"
 #include "watch.h"
 #include "watch_launch.h"
 #include "watch_symbols.h"
@@ -40,6 +41,8 @@ constexpr char help[] =
     "                         [--managed] [--system-only]\n"
     "       embwave-collector --watch PID START_TICKS BOOT_ID\n"
     "       embwave-collector --watch-info PID START_TICKS BOOT_ID\n"
+    "       embwave-collector --point PID START_TICKS BOOT_ID\n"
+    "  Point: LIST, ARM BUILD_ID TID THREAD_TICKS FILE_OFFSET EVERY_N, DISARM, PING, STOP.\n"
     "       embwave-collector --watch-run PROGRAM [ARG ...]\n"
     "  --watch-run: local opt-in, let same-UID Watch clients observe this child only.\n"
     "  Watch: managed read-only stream. SET REV MS [ID ...] yields JSON.\n"
@@ -206,6 +209,13 @@ int serveWatch(int pid,std::string_view ticks,std::string_view boot,int channel)
 }
 
 int run(int argc, char** argv) {
+    if (argc==5 && std::string_view(argv[1])=="--point") {
+        if (isatty(STDOUT_FILENO)) throw std::invalid_argument("point requires a pipe");
+        const auto pid=number(argv[2]);
+        if (!pid || pid>INT32_MAX) throw std::invalid_argument("invalid PID");
+        handleSignals();
+        return point::serve(int(pid),argv[3],argv[4],stopping);
+    }
     if (argc>=3 && std::string_view(argv[1])=="--watch-run")
         return watch::launch(argv+2,serveWatch,stopping,handleSignals);
     if (argc==5 && (std::string_view(argv[1])=="--watch" || std::string_view(argv[1])=="--watch-info")) {

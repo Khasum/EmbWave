@@ -50,12 +50,14 @@ QByteArray launchCommand(const QByteArray& directory, const SshConfig &config) {
         fail(SshResult::Fatal, "采样周期须为 500 ms、1 s、2 s 或 5 s");
     auto arguments = "--format protobuf --interval-ms " + QByteArray::number(config.intervalMs) +
                      " --count 0 --managed" + (config.systemOnly ? " --system-only" : "");
+    if (config.point && (!config.watchPid || config.watchInfo))
+        fail(SshResult::Fatal, "采集点缺少独立的进程会话");
     if (config.watchPid) {
         static const QRegularExpression uuid(R"(\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z)");
         if (config.watchPid<1 || config.watchStart<0 || config.systemOnly ||
             !uuid.match(config.watchBoot).hasMatch())
             fail(SshResult::Fatal, "缺少有效的 Linux 启动标识或进程实例信息");
-        arguments = (config.watchInfo ? "--watch-info " : "--watch ") + QByteArray::number(config.watchPid) + ' ' +
+        arguments = (config.point ? "--point " : config.watchInfo ? "--watch-info " : "--watch ") + QByteArray::number(config.watchPid) + ' ' +
                     QByteArray::number(config.watchStart) + ' ' + config.watchBoot.toLatin1();
     }
     auto body = QByteArrayLiteral(R"SH(
@@ -490,7 +492,8 @@ class Attempt {
                     if (const int rc = closeChannel()) throw ssh_detail::remoteFailure(rc, diagnostics_, false);
                     throw SshResult{SshResult::Stopped, {}, {}};
                 }
-                stage_ = config_.watchPid ? QStringLiteral("接收变量波形") : QStringLiteral("接收采集快照");
+                stage_ = config_.point ? QStringLiteral("接收断点事件") :
+                    config_.watchPid ? QStringLiteral("接收变量波形") : QStringLiteral("接收采集快照");
                 deadline_.setRemainingTime(std::max(6000, config_.intervalMs * 2 + 1000));
             }
         }

@@ -1,0 +1,190 @@
+#include "debug_page.h"
+#include "window.h"
+#include <QApplication>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QTableView>
+#include <QTabWidget>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QSpinBox>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTreeWidget>
+
+using namespace monitor;
+
+// The harness supplies a pinned SSH endpoint and launches point-pipeline.
+// Do not persist credentials or take screenshots of the host.
+#define CHECK(e) do { if (!(e)) { qCritical("Failure in %s, line %d",stage,__LINE__); return 1; } } while(false)
+
+int main(int argc,char **argv) {
+    if (!qEnvironmentVariableIsSet("EMBWAVE_POINT_PID")) return 77;
+    const char *stage="fixture";
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication app(argc,argv);
+    app.setQuitOnLastWindowClosed(false);
+    QTemporaryDir temp;
+    CHECK(temp.isValid());
+    for (auto scope:{QSettings::UserScope,QSettings::SystemScope})
+        QSettings::setPath(QSettings::IniFormat,scope,temp.path());
+    Profile config;
+    config.host=qEnvironmentVariable("EMBWAVE_A_HOST","127.0.0.1");
+    config.user=qEnvironmentVariable("EMBWAVE_A_USER");
+    config.alias="Lab";
+    config.reconnect=false;
+    config.port=qEnvironmentVariable("EMBWAVE_A_PORT").toUShort();
+    config.privateKey=qEnvironmentVariable("EMBWAVE_FLEET_KEY");
+    const auto pin=qEnvironmentVariable("EMBWAVE_A_FINGERPRINT");
+    const int pid=qEnvironmentVariableIntValue("EMBWAVE_POINT_PID");
+    CHECK(pin.startsWith("SHA256:") && pin.size()==50 && config.port && pid>0 && !config.user.isEmpty());
+    Window window;
+    Session session(config);
+    DebugPage page;
+    page.resize(1510,910);
+    page.show();
+    session.start(qgetenv("EMBWAVE_TEST_PASSWORD"),pin);
+    stage="connect";
+    Process process{};
+    CHECK(QTest::qWaitFor([&]{
+        if (session.device().online)
+            for (const auto &p:session.device().processes)
+                if (p.pid==pid && !p.exited) {process=p;return true;}
+        return false;
+    },30000));
+    page.open(&session,process);
+    auto *map=page.findChild<QPushButton*>("sourceMapping");
+    auto *code=page.findChild<QPlainTextEdit*>("sourceCode");
+    CHECK(map && code);
+    stage="source map";
+    const auto root=qEnvironmentVariable("EMBWAVE_TEST_SOURCE");
+    CHECK(!root.isEmpty()); {
+        CHECK(QTest::qWaitFor([&]{return map->isEnabled();},20000));
+        auto *files=page.findChild<QTreeWidget*>("sourceFiles");
+        CHECK(files);
+        const auto rows=files->findItems("point_pipeline.cpp",Qt::MatchExactly|Qt::MatchRecursive);
+        CHECK(rows.size()==1);
+        files->setCurrentItem(rows.front());
+        files->scrollToItem(rows.front());
+        {
+            bool applied=false;
+            QTimer::singleShot(0,&page,[&]{
+                auto *dialog=page.findChild<QDialog*>("sourceMappingDialog");
+                if (!dialog) return;
+                dialog->findChild<QComboBox*>("sourceMode")->setCurrentIndex(1);
+                dialog->findChild<QLineEdit*>("sourceBuildRoot")->setText(root);
+                dialog->findChild<QLineEdit*>("sourceLocalRoot")->setText(QDir::currentPath());
+                dialog->findChild<QLineEdit*>("sourceRemoteRoot")->setText(root);
+                auto *ok=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+                applied=ok->isEnabled();
+                if (applied) ok->click();
+                else dialog->reject();
+            });
+            map->click();
+            CHECK(applied);
+            if (!QTest::qWaitFor([&]{return code->toPlainText().contains("counter = frame_id;");},10000)) {
+                for(auto *s:page.findChildren<QLabel*>())
+                    if(s->objectName().startsWith("source")) qWarning()<<s->objectName()<<s->text().left(170);
+                CHECK(false);
+            }
+            CHECK(code->isReadOnly());
+        }
+        auto cursor=code->textCursor();
+        cursor.setPosition(code->toPlainText().indexOf("counter = frame_id;"));
+        code->setTextCursor(cursor);
+        code->centerCursor();
+        qInfo("PASS SSH source");
+    }
+    stage="select point";
+    auto *select=page.findChild<QPushButton*>("sourceSetPoint");
+    auto *threads=page.findChild<QComboBox*>("pointThread");
+    auto *arm=page.findChild<QPushButton*>("pointArm");
+    auto *unload=page.findChild<QPushButton*>("pointDisarm");
+    auto *pause=page.findChild<QPushButton*>("pointPause");
+    auto *remove=page.findChild<QPushButton*>("pointRemove");
+    auto *every=page.findChild<QSpinBox*>("pointEvery");
+    auto *stats=page.findChild<QLabel*>("pointSummary");
+    auto *table=page.findChild<QTableView*>("pointTable");
+    CHECK(select && threads && arm && unload && pause && remove && every && stats && table);
+    CHECK(QTest::qWaitFor([&]{return select->isEnabled();},3000));
+    select->click();
+    auto find=[&](const QString &name){return threads->findText(name,Qt::MatchStartsWith);};
+    CHECK(QTest::qWaitFor([&]{return threads->isEnabled() && find("ew-parse")>=0 && find("ew-send")>=0;},20000));
+    CHECK(threads->isVisible() && table->isVisible());
+    auto count=[&](const char *prop="received"){return stats->property(prop).toULongLong();};
+    auto confirm=[&](bool yes){
+        if (!arm->isEnabled()) return false;
+        bool clicked=false;
+        QTimer::singleShot(0,&page,[&]{
+            auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (!box) return;
+            if(box->objectName()!="pointConfirm" || !box->text().contains("point_pipeline.cpp:18")
+                    || !box->text().contains(threads->currentText())) {box->reject();return;}
+            clicked=true;
+            box->button(yes?QMessageBox::Yes:QMessageBox::Cancel)->click();
+        });
+        arm->click();
+        return clicked;
+    };
+    for(int n:{1,10}) {
+        stage="confirm and sample";
+        threads->setCurrentIndex(find(n==1?"ew-parse":"ew-send"));
+        auto tid=threads->currentData().toInt();
+        CHECK(tid>0 && arm->isEnabled());
+        every->setValue(n);
+        CHECK(confirm(false) && !unload->isEnabled());
+        CHECK(confirm(true));
+        CHECK(QTest::qWaitFor([&]{return count()>=(n==1?230:4);},9000));
+        CHECK(!select->isEnabled() && !threads->isEnabled() && !remove->isEnabled());
+        CHECK(!page.findChild<QComboBox*>("debugTarget")->isEnabled());
+        CHECK(table->model()->index(0,3).data().toInt()==tid);
+        CHECK(table->model()->index(0,2).data().toDouble()>0);
+        stage="pause / resume";
+        pause->click();
+        const auto held=count();
+        QTest::qWait(400);
+        CHECK(held==count());
+        pause->click();
+        CHECK(QTest::qWaitFor([&]{return count()>held;},4000));
+        const auto output=qEnvironmentVariable("EMBWAVE_TEST_SCREENSHOTS");
+        if (n==1 && !output.isEmpty()) {
+            CHECK(QDir().mkpath(output));
+            CHECK(page.grab().save(QDir(output).filePath("point.png")));
+        }
+        stage="disarm and reconcile";
+        unload->click();
+        CHECK(QTest::qWaitFor([&]{return arm->isEnabled();},7000));
+        CHECK(page.findChild<QComboBox*>("debugTarget")->isEnabled());
+        CHECK(count("lost")==0 && count("hits")/n==count() && count("filtered")+count()==count("hits"));
+        qInfo("PASS every %d: %llu hits / %llu received",n,count("hits"),count());
+        const auto end=count();
+        CHECK(select->isEnabled());
+        select->click();
+        QTest::qWait(180);
+        CHECK(count()==end && arm->isEnabled());
+    }
+    stage="remove / refresh / disconnect";
+    remove->click();
+    CHECK(!arm->isEnabled() && !count());
+    select->click();
+    CHECK(QTest::qWaitFor([&]{return threads->isEnabled() && find("ew-parse")>=0;},20000));
+    threads->setCurrentIndex(find("ew-parse"));
+    page.findChild<QPushButton*>("pointRefresh")->click();
+    CHECK(QTest::qWaitFor([&]{return arm->isEnabled();},5000));
+    CHECK(confirm(true));
+    CHECK(QTest::qWaitFor([&]{return count()>=8;},5000));
+    session.stop();
+    CHECK(QTest::qWaitFor([&]{return !unload->isEnabled() && !arm->isEnabled() && !session.device().online;},15000));
+    CHECK(count()>=8);
+    const auto saved=count();
+    select->click();
+    CHECK(count()==saved && !arm->isEnabled());
+    qInfo("PASS point selection, confirmation, pause, disarm, removal and disconnect");
+    return 0;
+}

@@ -1,4 +1,4 @@
-# EmbWave V0.3 兼容性与限制
+# EmbWave V0.4 兼容性与限制
 
 本版提供 Windows x64 桌面程序及两份 Linux 采集器。操作步骤见[使用指南](user-guide.md)。请按实际目标机的用户空间、运行库和 SSH 策略判断能否使用。
 
@@ -19,7 +19,7 @@
 | `x86_64`、`amd64` | `collectors/linux-x86_64/embwave-collector` | `/lib64/ld-linux-x86-64.so.2` |
 | `aarch64`、`arm64` | `collectors/linux-arm64/embwave-collector` | `/lib/ld-linux-aarch64.so.1` |
 
-M10 的 x86_64 采集器在 Ubuntu 20.04 构建，ARM64 采集器在 Orin 本机构建。两者均直接需要 `libstdc++.so.6`、`libgcc_s.so.1`、`libpthread.so.0` 和 `libc.so.6`，ARM64 还直接引用 `ld-linux-aarch64.so.1`。本批次两份 ELF 的最高版本依赖均为 `GLIBC_2.17`、`GLIBCXX_3.4.22`、`CXXABI_1.3.9` 和 `GCC_3.0`。自行编译或更换采集器后需重新核对。
+M11.1 的 x86_64 采集器在 Ubuntu 20.04 构建，ARM64 采集器在 Orin 本机构建。两者均直接需要 `libstdc++.so.6`、`libgcc_s.so.1`、`libpthread.so.0` 和 `libc.so.6`，ARM64 还直接引用 `ld-linux-aarch64.so.1`。本批次两份 ELF 的最高版本依赖均为 `GLIBC_2.17`、`GLIBCXX_3.4.22`、`CXXABI_1.3.9` 和 `GCC_3.0`。自行编译或更换采集器后需重新核对。
 
 在 Linux 构建机上可用 `readelf -l`、`readelf -d` 和 `readelf --version-info` 检查相应文件。出现运行库错误时应选用与目标根文件系统匹配的构建。musl、32 位 x86、ARMv7、裸机和 RTOS 不在随包支持范围内。板卡名称或 CPU 架构相同也可能使用不同的用户空间。
 
@@ -39,10 +39,15 @@ M10 的 x86_64 采集器在 Ubuntu 20.04 构建，ARM64 采集器在 Orin 本机
 
 ## 3. 验收证据与缺口
 
+M11.1 在 Windows x64 经 SSH 对 WSL2 x86_64 和 Jetson AGX Orin ARM64 完成单点事件短测。两端均使用同账户的 PIE 样例。真实业务的指令命中率、时延和长稳需要另外测量。
+
+- **单点事件。** 限主程序、一个线程、一条指令。需要可读的进程和线程信息、ELF Build ID、可映射的调试行表、可解码的指令、Perf 用户态硬件执行断点权限及空闲槽位。Linux 设备或虚拟机可能不提供该能力。无法启用时会报错，不自动改系统配置或切换软件断点。
+- **权限相互独立。** Watch 使用的读取权限与 Perf 开事件的权限分开检查。`--watch-run` 只帮助周期读取。Perf 只记录命中元数据，不能将邻近的 Watch 读数当作命中时的变量值。每次命中均会引入开销，包括被抽样过滤的命中。
+
 M10 已在 Windows x64 上通过 SSH 连接 WSL2 x86_64 和 Jetson AGX Orin ARM64。两者都做过短时源码映射和高速采集验证。测试程序通过同版 `--watch-run` 授权启动。普通附加是否可用取决于目标状态、属主、Yama 和系统策略。该功能不修改目标权限。
 
 - **调试工作区。** 限一个在线进程、主程序内有固定存储位置的数值变量。周期采集使用 Linux timerfd 和只读进程内存文件，最多 8 路。默认 100 Hz。1 kHz 需对照业务负载，5/10 kHz 为实验档。漏周期后不补值，同组多变量有读取跨度。示例的空载结果不能保证板卡真实业务的时延。
-- **符号与源码。** 可读未压缩的 DWARF 4/5，设备端独立调试文件上限 128 MiB，手动导入上限 64 MiB。映射需设备端 GNU binutils（readelf、objdump）、awk、realpath、stat、cut 等工具。单份命令输出上限 32 MiB，源码文件上限 8 MiB。缺少行表或工具时仍可使用可用的变量目录。动态探针、任意局部变量及共享库目录尚未开放。
+- **符号与源码。** 可读未压缩的 DWARF 4/5，设备端独立调试文件上限 128 MiB，手动导入上限 64 MiB。映射需设备端 GNU binutils（readelf、objdump）、awk、realpath、stat、cut 等工具。单份命令输出上限 32 MiB，源码文件上限 8 MiB。缺少行表或工具时仍可使用可用的变量目录。任意局部变量及共享库目录尚未开放。
 
 下表对应 V0.1 设计说明书的 AT-01～14。M8 在 Windows 11 专业版 x64 上回归，旧里程碑数据只适用于当时的版本和环境。
 

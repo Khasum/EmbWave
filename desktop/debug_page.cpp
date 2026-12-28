@@ -1,5 +1,6 @@
 #include "debug_page.h"
 #include "fast_history.h"
+#include "point_panel.h"
 #include "source_view.h"
 
 #include <QApplication>
@@ -28,6 +29,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <atomic>
@@ -117,6 +119,9 @@ struct DebugPage::Impl : QObject {
     QSettings settings{QSettings::IniFormat,QSettings::UserScope,"EmbWave","debug"};
     QMainWindow *dockArea=new QMainWindow;
     SourceView *source=new SourceView;
+    QTabWidget *side=named(new QTabWidget,"debugSideTabs");
+    QTabWidget *lower=named(new QTabWidget,"debugDataTabs");
+    std::unique_ptr<PointPanel> point;
     QComboBox *targets=named(new QComboBox,"debugTarget");
     QPushButton *open=named(new QPushButton("连接进程"),"debugOpen");
     QPushButton *stop=named(new QPushButton("停止采集"),"debugStop");
@@ -181,8 +186,15 @@ struct DebugPage::Impl : QObject {
             panels.append(dock);
         };
         addDock("debugSourceDock","源码   /   指令映射",source,Qt::LeftDockWidgetArea);
-        addDock("debugWatchDock","Watch   ·   周期采样",watchPane(),Qt::RightDockWidgetArea);
-        addDock("debugScopeDock","示波器",scopePane(),Qt::BottomDockWidgetArea);
+        side->addTab(watchPane(),"Watch · 周期采样");
+        lower->addTab(scopePane(),"示波器");
+        point=std::make_unique<PointPanel>(source,side,lower);
+        point->configure=[this](SshConfig &cfg) {
+            return owner && owner->device().sessionId==connectionId && owner->debugConfig(key,cfg);
+        };
+        point->stateChanged=[this]{controls();};
+        addDock("debugWatchDock","采集配置",side,Qt::RightDockWidgetArea);
+        addDock("debugScopeDock","数据视图",lower,Qt::BottomDockWidgetArea);
         dockArea->resizeDocks({panels[0],panels[1]},{740,387},Qt::Horizontal);
         dockArea->resizeDocks({panels[0],panels[2]},{405,305},Qt::Vertical);
         defaults=dockArea->saveState(1);
@@ -216,7 +228,10 @@ struct DebugPage::Impl : QObject {
             hint->setText("所选进程已退出，请刷新");
         });
         connect(load,&QPushButton::clicked,this,[this]{importSymbols();});
-        connect(stop,&QPushButton::clicked,this,[this]{finish("已停止，保留末次采样");});
+        connect(stop,&QPushButton::clicked,this,[this]{
+            point->stop();
+            if (!ended) finish("周期采集已停止，保留末次采样");
+        });
         connect(diag,&QPushButton::clicked,this,[this]{
             QMessageBox box(QMessageBox::Information,"目标与采集能力",{},QMessageBox::Ok,page);
             box.setTextFormat(Qt::PlainText);
@@ -245,6 +260,7 @@ struct DebugPage::Impl : QObject {
     }
 
     void setDevice(Session *s,bool force=false) {
+        if (point && point->busy()) return;
         const auto layout=s?QString("layout/live"):QString("layout/demo");
         if (layoutKey!=layout) {
             layoutKey=layout;
@@ -255,7 +271,7 @@ struct DebugPage::Impl : QObject {
         open->setEnabled(s && s->device().online);
         if (!s) {
             targets->clear();
-            hint->setText("请先连接 Linux 设备，从进程页选择调试目标。动态探针将在 M11 开放。");
+            hint->setText("请先连接 Linux 设备，从进程页选择调试目标。");
             return;
         }
         if (!force && (targets->view()->isVisible() || (targets->count() && targets->lineEdit()->hasFocus()))) return;
@@ -413,8 +429,12 @@ struct DebugPage::Impl : QObject {
         cpu->setEnabled(picking);
         apply->setEnabled(picking && !selected.isEmpty());
         apply->setText(revision?"应用采集":"开始采集");
-        stop->setEnabled(!ended);
-        load->setEnabled(!buildId.isEmpty() && owner && !single);
+        const bool armed=point && point->busy();
+        targets->setEnabled(!armed);
+        open->setEnabled(!armed && device && device->device().online);
+        stop->setEnabled(!ended || armed);
+        stop->setText(armed?(ended?"卸载断点":"停止全部"):"停止周期");
+        load->setEnabled(!buildId.isEmpty() && owner && !single && (!point || !point->busy()));
         diag->setEnabled(!diagnostics.isEmpty());
         pause->setEnabled(frozen || (!ended && live.samples() && !live.complete()));
         pause->setText(frozen?(ended || live.complete()?"查看末帧":"继续显示"):"暂停显示");
@@ -537,6 +557,10 @@ struct DebugPage::Impl : QObject {
     ~Impl() override { retire(); }
 
     void start(Session *s,ProcessKey process,QString name,QByteArray file={},QString id={}) {
+        if (point->busy()) {
+            QMessageBox::information(page,"采集点仍在工作","请先卸载当前硬件断点，再切换进程。");
+            return;
+        }
         SshConfig config;
         if (!s || !s->debugConfig(process,config)) {
             hint->setText("无法确认目标进程。请选择在线、未退出且身份已确认的进程。");
@@ -549,6 +573,9 @@ struct DebugPage::Impl : QObject {
         target->setToolTip(Qt::convertFromPlainText(name));
         buildId.clear();diagnostics.clear();
         hint->setToolTip({});
+        point->setTarget({},{});
+        side->setCurrentIndex(0);
+        lower->setCurrentIndex(0);
         source->clearTarget();
         revision=0;
         ended=false;
@@ -584,7 +611,8 @@ struct DebugPage::Impl : QObject {
     void readMeta(const QJsonObject &obj) {
         buildId=obj["buildId"].toString().left(128);
         const auto exe=obj["exe"].toString(),symbol=obj["debugFile"].toString();
-        diagnostics=QString("映像   %1\n架构   %2\nBuild ID   %3\n调试文件   %4\n%5\n%6\n%7\n动态采集点尚未开放（M11）。")
+        point->setTarget(buildId,identity);
+        diagnostics=QString("映像   %1\n架构   %2\nBuild ID   %3\n调试文件   %4\n%5\n%6\n%7\nPerf 执行断点独立检查授权与槽位，不依赖 Uprobe。")
              .arg(exe,obj["arch"].toString(),buildId,symbol.isEmpty()?(obj["embedded"].toBool()?"内嵌 DWARF":"未匹配"):symbol,
                   obj["symbolNote"].toString(),obj["probeNote"].toString(),obj["message"].toString());
         if (!exe.isEmpty() && (obj["embedded"].toBool() || !symbol.isEmpty())) {
@@ -622,16 +650,17 @@ struct DebugPage::Impl : QObject {
                 r->setToolTip(0,v.name);
             }
             diagnostics+="\n只读观察通道已通过授权。\n"+obj["note"].toString();
-            hint->setText("已连接 · 勾选变量后开始采集。源码采集点仅预览，M11 开放。");
+            hint->setText("已连接 · 勾选 Watch 变量进行周期采样，或在源码中选择一条指令设置采集点。");
             controls();
         } else if (kind=="error") {
             if (diagnostics.isEmpty()) readMeta(obj);
-            finish("已停止 · "+obj["message"].toString().left(350));
+            finish("周期观察已停止 · "+obj["message"].toString().left(350));
         } else if (kind!="idle") finish("未知的采集响应，已停止");
     }
 
     void drain() {
         if (connection && (!owner || owner->device().sessionId!=connectionId || !owner->device().online)) {
+            point->disconnectTarget();
             if (!ended) finish("原连接已结束，历史已冻结。请重新选择进程。");
             connection->retired=true;
             owner=nullptr;
@@ -685,11 +714,16 @@ void DebugPage::refresh(Session *s) {
         impl_->plot();
 }
 void DebugPage::open(Session *s,const Process &p) {
+    if (impl_->point->busy()) {
+        QMessageBox::information(this,"采集点仍在工作","请先卸载当前硬件断点，再切换进程。");
+        return;
+    }
     impl_->setDevice(s,true);
     impl_->targets->setCurrentIndex(impl_->targets->findData(Impl::processId(p)));
     impl_->start(s,p.key(),s->profile().label()+"  /  "+p.name+"  ·  "+QString::number(p.pid));
 }
 void DebugPage::closeSession() {
+    impl_->point->setTarget({},{});
     impl_->finish("已停止");
     impl_->retire();
     impl_->owner=nullptr;
