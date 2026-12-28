@@ -219,6 +219,10 @@ struct DebugPage::Impl : QObject {
         point->conditionalSegment=[this](const QByteArray &payload,quint64 deviceNs,QString &error) {
             return page->conditionalSegment && page->conditionalSegment(owner,payload,deviceNs,error);
         };
+        point->conditionalRecoveredSegment=[this](const QByteArray &payload,quint64 deviceNs,QString &error) {
+            return page->conditionalRecoveredSegment &&
+                page->conditionalRecoveredSegment(owner,payload,deviceNs,error);
+        };
         point->rawConfig=[this](const QByteArray &payload) {
             if (page->rawConfig) page->rawConfig(owner,payload);
         };
@@ -768,6 +772,13 @@ void DebugPage::emitRecordingConfig() {
 }
 void DebugPage::stopConditional(const QString &reason) {
     impl_->point->stopConditional(reason);
+}
+void DebugPage::requestConditionSpoolDiscover() {
+    impl_->point->requestConditionSpoolDiscover();
+}
+void DebugPage::requestConditionSpoolGetSession(const QString &sessionNonce,
+                                                quint64 afterOrdinal,int limit,int maxBytes) {
+    impl_->point->requestConditionSpoolGetSession(sessionNonce,afterOrdinal,limit,maxBytes);
 }
 void DebugPage::refresh(Session *s) {
     impl_->setDevice(s);

@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <cmath>
@@ -944,6 +945,13 @@ string realText(double value) {
     return text;
 }
 
+bool validSessionNonce(string_view value) {
+    if (value.empty() || value.size()>128) return false;
+    for (const unsigned char c:value)
+        if (!(std::isalnum(c) || c=='-' || c=='_' || c=='.')) return false;
+    return true;
+}
+
 string problem(const char *type,const string &tag,const Error &e) {
     return "{\"type\":"+jsonString(type)+",\"tag\":"+jsonString(tag)+
            ",\"code\":"+jsonString(e.code)+",\"message\":"+jsonString(e.what())+"}";
@@ -962,6 +970,7 @@ class Session {
     string input_;
     std::deque<std::pair<uint64_t,Catalogue>> catalogues_;
     std::unique_ptr<SpoolWriter> spool_;
+    spool::Config spoolConfig_;
     string spoolError_;
 
     string spoolStatus() const {
@@ -1023,15 +1032,86 @@ class Session {
         next_=monotonicNs()+idleNs;
     }
 
+    void spoolDiscover() {
+        if (!spool_)
+            throw Error("spool",spoolError_.empty()?"条件 spool 未启用":spoolError_);
+        auto identity=spoolConfig_.identity;
+        identity.sessionNonce.clear();
+        std::vector<spool::Discovery> sessions;
+        string error;
+        if (!spool::SpoolStore::discover(spoolConfig_.directory,identity,sessions,&error))
+            throw Error("spool",error.empty()?"无法发现条件 spool 会话":error);
+        string out="{\"type\":\"condition-spool-discover\",\"sessions\":[";
+        for (const auto &session:sessions) {
+            if (out.back()!='[') out+=',';
+            out+="{\"sessionNonce\":"+jsonString(session.identity.sessionNonce)+
+                ",\"bytes\":\""+to_string(session.bytes)+
+                "\",\"modifiedNs\":\""+to_string(session.modifiedNs)+"\"}";
+        }
+        out+="]"+spoolStatus()+"}";
+        out_.send(out);
+        next_=monotonicNs()+idleNs;
+    }
+
+    void spoolHistoricalPage(string_view args) {
+        if (!active_.empty())
+            throw Error("busy","请先卸载采集点，再读取历史条件 spool");
+        const auto nonce=string(take(args));
+        if (!validSessionNonce(nonce))
+            throw Error("command","条件 spool 会话 nonce 无效");
+        uint64_t after=0;
+        size_t limit=64,maxBytes=256*1024;
+        if (!args.empty()) {
+            after=number(take(args));
+            limit=static_cast<size_t>(number(take(args)));
+            maxBytes=static_cast<size_t>(number(take(args)));
+            if (!args.empty()) throw Error("command","CONDITION-SPOOL 历史分页参数过多");
+        }
+        if (!limit || limit>256 || !maxBytes || maxBytes>512*1024)
+            throw Error("command","条件 spool 分页上限超出允许范围");
+        auto identity=spoolConfig_.identity;
+        identity.sessionNonce=nonce;
+        std::vector<spool::Discovery> sessions;
+        string error;
+        if (!spool::SpoolStore::discover(spoolConfig_.directory,identity,sessions,&error) ||
+            sessions.empty())
+            throw Error("spool","找不到指定的条件 spool 会话");
+        spool::Config config=spoolConfig_;
+        config.identity=identity;
+        spool::SpoolStore store;
+        if (!store.open(config,&error))
+            throw Error("spool",error.empty()?"无法校验历史条件 spool":error);
+        spool::Page page;
+        if (!store.read(after,limit,maxBytes,page,&error))
+            throw Error("spool",error.empty()?"无法读取历史条件 spool":error);
+        string out="{\"type\":\"condition-spool-get\",\"historical\":true,\"sessionNonce\":"+
+            jsonString(nonce)+",\"afterOrdinal\":\""+to_string(after)+
+            "\",\"nextOrdinal\":\""+to_string(page.nextOrdinal)+
+            "\",\"hasMore\":"+(page.hasMore?"true":"false")+",\"records\":[";
+        for (const auto &record:page.records) {
+            if (out.back()!='[') out+=',';
+            out+="{\"ordinal\":\""+to_string(record.ordinal)+
+                "\",\"timestampNs\":\""+to_string(record.timestampNs)+
+                "\",\"bytes\":"+to_string(record.payload.size())+
+                ",\"payload\":"+jsonString(record.payload)+'}';
+        }
+        out+="],\"ready\":true}";
+        out_.send(out);
+        next_=monotonicNs()+idleNs;
+    }
+
     bool conditionSpool(string_view line) {
         try {
             if (line=="CONDITION-SPOOL CLEAR") spoolClear();
+            else if (line=="CONDITION-SPOOL DISCOVER") spoolDiscover();
             else if (line=="CONDITION-SPOOL LIST") spoolPage({},false);
             else if (line.compare(0,21,"CONDITION-SPOOL LIST ")==0)
                 spoolPage(line.substr(21),false);
             else if (line=="CONDITION-SPOOL GET") spoolPage({},true);
             else if (line.compare(0,20,"CONDITION-SPOOL GET ")==0)
                 spoolPage(line.substr(20),true);
+            else if (line.compare(0,28,"CONDITION-SPOOL GET-SESSION ")==0)
+                spoolHistoricalPage(line.substr(28));
             else throw Error("command","无效的 CONDITION-SPOOL 命令");
         } catch (const Error &e) {
             target_.check();
@@ -1339,7 +1419,8 @@ public:
         } catch (...) {
             config.identity.sessionNonce=to_string(monotonicNs())+"-"+to_string(getpid());
         }
-        try { spool_=std::make_unique<SpoolWriter>(config); }
+        spoolConfig_=config;
+        try { spool_=std::make_unique<SpoolWriter>(spoolConfig_); }
         catch (const std::exception &e) { spoolError_=e.what(); }
     }
     void run(volatile sig_atomic_t &stopping) {

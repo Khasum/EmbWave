@@ -18,6 +18,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
@@ -256,6 +257,7 @@ struct PointPanel::Impl : QObject {
     QPushButton *frameLocate=id(new QPushButton("定位帧"),"frameLocate");
     QPushButton *conditional=id(new QPushButton("条件录制…"),"pointConditional");
     QPushButton *spoolFetch=id(new QPushButton("取回设备段"),"pointSpoolFetch");
+    QPushButton *spoolDiscover=id(new QPushButton("发现历史段"),"pointSpoolDiscover");
     QList<FrameLane> pendingLanes;
     bool missingFrame=false;
     QString linkedPoint;
@@ -283,6 +285,7 @@ struct PointPanel::Impl : QObject {
     ConditionalPointRule pendingDeviceRule;
     ConditionalPointRule activeDeviceRule;
     quint64 spoolCursor=0;
+    QString spoolSession;
     ConditionSpoolDedup liveSpoolSegments;
 
     Impl(PointPanel *panel,SourceView *src,QTabWidget *r,QTabWidget *b)
@@ -303,6 +306,8 @@ struct PointPanel::Impl : QObject {
         conditional->setToolTip("对已运行采集点的一个局部变量设置阈值，显式写入条件段。需要先开始全量录制。");
         header->addWidget(spoolFetch);
         spoolFetch->setToolTip("从设备端有界条件 spool 取回尚未写入本地录制的段。每次按当前序号继续分页，不影响实时采样。");
+        header->addWidget(spoolDiscover);
+        spoolDiscover->setToolTip("按目标进程身份发现 collector 重启前保留的条件 spool 会话。历史段取回需要当前设备正在录制。");
         header->addWidget(duplicate);
         header->addWidget(remove);
         duplicate->setToolTip("复制该指令、变量和抽样规则，另选一个线程。也可点击其他源码行添加新点。");
@@ -443,6 +448,10 @@ struct PointPanel::Impl : QObject {
         connect(spoolFetch,&QPushButton::clicked,this,[this] {
             host->requestConditionSpoolGet(spoolCursor,64,256*1024);
             message(QString("正在取回设备条件段 · 从序号 %1 开始").arg(spoolCursor+1));
+        });
+        connect(spoolDiscover,&QPushButton::clicked,this,[this] {
+            host->requestConditionSpoolDiscover();
+            message("正在发现设备条件 spool 历史会话…");
         });
         connect(frameLocate,&QPushButton::clicked,this,[this]{
             const auto ordinal=scope->property("ordinal").toULongLong();
@@ -668,6 +677,7 @@ struct PointPanel::Impl : QObject {
              (conditionalActive?QStringLiteral("停止条件录制"):QStringLiteral("条件录制…")));
         conditional->setText(conditionalText);
         spoolFetch->setEnabled(phase==Active && channel);
+        spoolDiscover->setEnabled(phase==Ready && channel);
         const bool linked=!group.frames.lanes().isEmpty();
         bottom->setTabVisible(bottom->indexOf(frames),linked);
         frameLocate->setVisible(linked);
@@ -984,6 +994,7 @@ struct PointPanel::Impl : QObject {
         pendingDeviceRule={};
         activeDeviceRule={};
         spoolCursor=0;
+        spoolSession.clear();
         liveSpoolSegments.clear();
         dropFrames();
         selected.clear();
@@ -1298,8 +1309,58 @@ struct PointPanel::Impl : QObject {
     void accept(const QByteArray &frame) {
         const auto obj=QJsonDocument::fromJson(frame).object();
         const auto type=obj["type"].toString();
+        if (type=="condition-spool-discover") {
+            const auto sessions=obj["sessions"];
+            if (!sessions.isArray()) {
+                message("设备条件 spool 会话发现响应无效");
+                return;
+            }
+            int valid=0;
+            QStringList nonces;
+            for (const auto &value:sessions.toArray()) {
+                if (!value.isObject()) {
+                    message("设备条件 spool 会话记录格式无效");
+                    return;
+                }
+                const auto session=value.toObject();
+                quint64 bytes=0,modifiedNs=0;
+                const auto nonce=session["sessionNonce"].toString();
+                if (nonce.isEmpty() || !jsonU64(session["bytes"],bytes) ||
+                    !jsonU64(session["modifiedNs"],modifiedNs)) {
+                    message("设备条件 spool 会话身份或时间无效");
+                    return;
+                }
+                ++valid;
+                nonces.append(nonce);
+            }
+            message(QString("设备条件 spool 发现 %1 个历史会话，可用完整 session nonce 取回").arg(valid));
+            if (nonces.isEmpty()) return;
+            bool accepted=false;
+            const auto nonce=QInputDialog::getItem(settings,"取回历史条件段",
+                "选择 session nonce",nonces,0,false,&accepted);
+            if (accepted && !nonce.isEmpty()) {
+                host->requestConditionSpoolGetSession(nonce,0,64,256*1024);
+                message("正在取回历史设备条件段 · "+nonce);
+            }
+            return;
+        }
         if (type=="condition-spool-list" || type=="condition-spool-get") {
             const bool includePayload=type=="condition-spool-get";
+            const bool hasSession=obj.contains("sessionNonce");
+            const auto sessionNonce=obj["sessionNonce"].toString();
+            const bool historical=includePayload && hasSession && !sessionNonce.isEmpty();
+            if (hasSession && (sessionNonce.isEmpty() || sessionNonce.size()>128)) {
+                message("设备条件 spool session nonce 无效");
+                return;
+            }
+            if (historical && sessionNonce!=spoolSession) {
+                spoolSession=sessionNonce;
+                spoolCursor=0;
+                liveSpoolSegments.clear();
+            } else if (!historical && !spoolSession.isEmpty()) {
+                spoolSession.clear();
+                spoolCursor=0;
+            }
             quint64 nextOrdinal=0;
             const auto recordsValue=obj["records"];
             if (!recordsValue.isArray() || !obj["hasMore"].isBool() ||
@@ -1360,12 +1421,13 @@ struct PointPanel::Impl : QObject {
                     ++alreadyRecorded;
                     continue;
                 }
-                if (!host->conditionalSegment) {
+                const auto &sink=historical?host->conditionalRecoveredSegment:host->conditionalSegment;
+                if (!sink) {
                     message("当前录制没有条件段写入回调");
                     return;
                 }
                 QString error;
-                if (!host->conditionalSegment(payload,triggerNs,error)) {
+                if (!sink(payload,triggerNs,error)) {
                     message("设备条件 spool 段未写入 · "+
                         (error.isEmpty()?QString("格式或录制状态无效"):error));
                     return;
@@ -1381,8 +1443,9 @@ struct PointPanel::Impl : QObject {
                     QString("，其中 %1 段已由实时通道写入").arg(alreadyRecorded):QString();
                 const auto loss=dropped?
                     QString("，设备累计丢弃 %1 段").arg(dropped):QString();
-                message(QString("设备条件 spool 已处理 %1 段%2%3%4")
-                    .arg(accepted+alreadyRecorded).arg(reused).arg(loss).arg(suffix));
+                const auto origin=historical?QString("，来源历史会话 %1").arg(sessionNonce):QString();
+                message(QString("设备条件 spool 已处理 %1 段%2%3%4%5")
+                    .arg(accepted+alreadyRecorded).arg(reused).arg(loss).arg(suffix).arg(origin));
             } else {
                 const auto loss=dropped?
                     QString("，设备累计丢弃 %1 段").arg(dropped):QString();
@@ -1399,6 +1462,7 @@ struct PointPanel::Impl : QObject {
         }
         if (type=="condition-spool-cleared") {
             spoolCursor=0;
+            spoolSession.clear();
             message("设备条件 spool 已清空");
             return;
         }
@@ -1760,6 +1824,26 @@ void PointPanel::requestConditionSpoolGet(quint64 afterOrdinal,int limit,int max
     d->requestSpool("CONDITION-SPOOL GET "+QByteArray::number(afterOrdinal)+' '+
                     QByteArray::number(limit)+' '+QByteArray::number(maxBytes));
 }
+void PointPanel::requestConditionSpoolDiscover() {
+    d->requestSpool("CONDITION-SPOOL DISCOVER");
+}
+void PointPanel::requestConditionSpoolGetSession(const QString &sessionNonce,
+                                                 quint64 afterOrdinal,int limit,int maxBytes) {
+    if (sessionNonce.isEmpty() || sessionNonce.size()>128 ||
+        std::any_of(sessionNonce.cbegin(),sessionNonce.cend(),[](QChar c) {
+            return !(c.isLetterOrNumber() || c==QLatin1Char('.') ||
+                     c==QLatin1Char('_') || c==QLatin1Char('-'));
+        }) || limit<1 || limit>256 || maxBytes<1 || maxBytes>512*1024) {
+        d->message("条件 spool 历史会话或分页参数无效");
+        return;
+    }
+    d->spoolSession=sessionNonce;
+    d->spoolCursor=afterOrdinal;
+    d->liveSpoolSegments.clear();
+    d->requestSpool("CONDITION-SPOOL GET-SESSION "+sessionNonce.toLatin1()+' '+
+                    QByteArray::number(afterOrdinal)+' '+QByteArray::number(limit)+' '+
+                    QByteArray::number(maxBytes));
+}
 void PointPanel::clearConditionSpool() {
     d->requestSpool("CONDITION-SPOOL CLEAR");
 }
@@ -1772,6 +1856,7 @@ void PointPanel::setTarget(QString id,QString name) {
 void PointPanel::disconnectTarget() {
     d->build.clear();
     d->spoolCursor=0;
+    d->spoolSession.clear();
     d->liveSpoolSegments.clear();
     if (d->channel || !d->group.tracks.empty()) d->failed("原设备连接结束，保留历史。请重新选择进程。");
 }

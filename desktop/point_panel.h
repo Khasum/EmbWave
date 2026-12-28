@@ -28,6 +28,10 @@ public:
     std::function<bool(const QString&,QString&)> conditionalStop;
     std::function<bool(const QString&,QString&)> conditionalDeviceStop;
     std::function<bool(const QByteArray&,quint64,QString&)> conditionalSegment;
+    // Historical spool segments are self-describing and have no active
+    // device-condition rule after a collector restart. The recording owner
+    // still validates the current device session before accepting them.
+    std::function<bool(const QByteArray&,quint64,QString&)> conditionalRecoveredSegment;
     void setTarget(QString buildId,QString identity);
     void disconnectTarget();
     void emitRecordingConfig();
@@ -37,6 +41,10 @@ public:
     void requestConditionSpoolList();
     void requestConditionSpoolGet(quint64 afterOrdinal=0,int limit=64,
                                   int maxBytes=256*1024);
+    void requestConditionSpoolDiscover();
+    void requestConditionSpoolGetSession(const QString &sessionNonce,
+                                         quint64 afterOrdinal=0,int limit=64,
+                                         int maxBytes=256*1024);
     void clearConditionSpool();
     bool busy() const;
     void stop();

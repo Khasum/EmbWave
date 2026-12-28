@@ -78,6 +78,23 @@ def main(collector):
                         "writeFailed", "pending", "pendingBytes"):
                 check(listing.get(key) == "0", f"initial spool {key} counter")
 
+            reader.stdin.write(b"CONDITION-SPOOL DISCOVER\n")
+            discovery = wait_type(reader, "condition-spool-discover")
+            check(discovery["ready"] is True and len(discovery["sessions"]) == 1,
+                  "current spool discovery")
+            nonce = discovery["sessions"][0]["sessionNonce"]
+            check(isinstance(nonce, str) and nonce, "discovered session nonce")
+
+            reader.stdin.write(("CONDITION-SPOOL GET-SESSION {}\n".format(nonce)).encode())
+            historical = wait_type(reader, "condition-spool-get")
+            check(historical.get("historical") is True and
+                  historical.get("sessionNonce") == nonce and
+                  historical["records"] == [], "empty historical spool page")
+
+            reader.stdin.write(b"CONDITION-SPOOL GET-SESSION ../invalid\n")
+            rejected = wait_type(reader, "condition-spool-rejected")
+            check(rejected["code"] == "command", "invalid historical session rejected")
+
             reader.stdin.write(b"CONDITION-SPOOL GET\n")
             page = wait_type(reader, "condition-spool-get")
             check(page["records"] == [] and page["hasMore"] is False,
