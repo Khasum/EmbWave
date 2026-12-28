@@ -30,6 +30,6 @@ int main(int argc,char **argv) {
     CHECK(table && table->rowCount()==2 && table->columnCount()==5 && details);
     dialog.show();
     app.processEvents();
-    CHECK(!details->toPlainText().isEmpty());
+    CHECK(details->toPlainText().contains("截至当前块"));
     return 0;
 }

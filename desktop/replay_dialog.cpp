@@ -131,31 +131,32 @@ struct ReplayDialog::Impl : QObject {
         status->setText(QString("当前序号 %1 · %2 · %3")
             .arg(entry->sequence).arg(ReplaySource::kindName(entry->kind)).arg(source.statusText()));
         const int index=source.position();
-        QString text=QString("当前块\n序号   %1\n类型   %2\n设备时间   %3 ns\n载荷   %4 bytes\n校验   %5")
+        const auto &state=decoder.stateAt(index);
+        QString text=QString("当前块\n序号   %1\n类型   %2\n设备时间   %3 ns\n载荷   %4 bytes\n校验   %5\n\n截至当前块的解码状态")
             .arg(entry->sequence).arg(ReplaySource::kindName(entry->kind))
             .arg(entry->deviceNs).arg(entry->payload.size()).arg(decoder.statusAt(index));
-        const auto &stats=decoder.stats();
-        text+="\n\n文件级解码汇总\n"
-            +QString("系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 配置 %5 · Gap %6 · 无效 %7")
-                .arg(stats.snapshots).arg(stats.fastBlocks).arg(stats.pointFrames)
-                .arg(stats.pointEvents).arg(stats.configs).arg(stats.gaps).arg(stats.invalid);
-        if (entry->kind==RecordingKind::Snapshot) {
-            const auto &device=decoder.system().device();
-            text+="\n\n最后有效系统状态\n"
+        text+=QString("\n系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 配置 %5 · Gap %6 · 无效 %7")
+            .arg(state.snapshots).arg(state.fastBlocks).arg(state.pointFrames)
+            .arg(state.pointEvents).arg(state.configs).arg(state.gaps).arg(state.invalid);
+        if (entry->kind==RecordingKind::Snapshot && state.hasSystem) {
+            text+="\n\n截至当前块的系统状态\n"
                 +QString("架构   %1\n进程   %2 · 线程 %3\nCPU   %4 %\n内存   %5 GiB\n采集器   %6")
-                    .arg(device.arch).arg(device.processCount).arg(device.threadCount)
-                    .arg(device.cpu,0,'f',1).arg(device.memoryGB,0,'f',3).arg(device.collectorVersion);
+                    .arg(state.arch).arg(state.processCount).arg(state.threadCount)
+                    .arg(state.cpu,0,'f',1).arg(state.memoryGB,0,'f',3).arg(state.collectorVersion);
         } else if (entry->kind==RecordingKind::FastEwf) {
-            const auto &fast=decoder.fast();
-            QStringList names;
-            for (const auto id:fast.selected()) names.append(fast.variables().value(id).name);
-            text+="\n\nWatch 文件级状态\n"
+            text+="\n\n截至当前块的 Watch 状态\n"
                 +QString("样本 %1 · 速率 %2 Hz · 漏周期 %3\n变量 %4")
-                    .arg(fast.samples()).arg(fast.rate(),0,'f',2).arg(fast.missed())
-                    .arg(names.isEmpty()?QString("—"):names.join("、"));
+                    .arg(state.fastSamples).arg(state.fastRate,0,'f',2).arg(state.fastMissed)
+                    .arg(state.fastVariables.isEmpty()?QString("—"):state.fastVariables.join("、"));
         } else if (entry->kind==RecordingKind::Gap || entry->kind==RecordingKind::Config) {
             text+="\n\n原始载荷\n"+QString::fromUtf8(entry->payload).left(4096);
         }
+        /* Keep the current block's summary separate from the final file summary. */
+        text+="\n\n文件最终解码汇总\n"
+            +QString("系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 配置 %5 · Gap %6 · 无效 %7")
+                .arg(decoder.stats().snapshots).arg(decoder.stats().fastBlocks).arg(decoder.stats().pointFrames)
+                .arg(decoder.stats().pointEvents).arg(decoder.stats().configs).arg(decoder.stats().gaps)
+                .arg(decoder.stats().invalid);
         details->setPlainText(text);
     }
 };

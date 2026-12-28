@@ -66,5 +66,7 @@ int main() {
     CHECK(stats.configs==3 && stats.fastBlocks==1 && stats.pointFrames==2 && stats.pointEvents==2 && stats.gaps==1);
     CHECK(stats.invalid==1 && decoder.fast().samples()==1 && !stats.errors.isEmpty());
     CHECK(decoder.statusAt(3).contains("有效") && decoder.statusAt(5).contains("通过"));
+    CHECK(decoder.stateAt(3).fastSamples==1 && decoder.stateAt(5).pointSamples==2 &&
+          decoder.stateAt(6).invalid==1 && decoder.stateAt(7).gaps==1);
     return 0;
 }

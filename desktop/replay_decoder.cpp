@@ -18,6 +18,8 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
     stats_={};
     statuses_.clear();
     statuses_.resize(source.size());
+    states_.clear();
+    states_.resize(source.size());
     system_=LiveModel{};
     fast_=FastHistory{};
     pointEvery_.clear();
@@ -83,6 +85,30 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
             break;
         }
         statuses_[i]=status;
+        auto &state=states_[i];
+        state.snapshots=stats_.snapshots;
+        state.fastBlocks=stats_.fastBlocks;
+        state.pointFrames=stats_.pointFrames;
+        state.pointEvents=stats_.pointEvents;
+        state.pointSamples=stats_.pointSamples;
+        state.configs=stats_.configs;
+        state.gaps=stats_.gaps;
+        state.invalid=stats_.invalid;
+        if (stats_.snapshots) {
+            const auto &device=system_.device();
+            state.hasSystem=true;
+            state.arch=device.arch;
+            state.collectorVersion=device.collectorVersion;
+            state.processCount=device.processCount;
+            state.threadCount=device.threadCount;
+            state.cpu=device.cpu;
+            state.memoryGB=device.memoryGB;
+        }
+        state.fastSamples=fast_.samples();
+        state.fastMissed=fast_.missed();
+        state.fastRate=fast_.rate();
+        for (const auto id:fast_.selected())
+            if (id>=0 && id<fast_.variables().size()) state.fastVariables.append(fast_.variables().at(id).name);
     }
     return stats_;
 }

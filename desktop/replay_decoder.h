@@ -23,6 +23,16 @@ struct ReplayDecodeStats {
     QStringList errors;
 };
 
+struct ReplayEntryState {
+    int snapshots=0,fastBlocks=0,pointFrames=0,pointEvents=0,pointSamples=0;
+    int configs=0,gaps=0,invalid=0;
+    quint64 fastSamples=0,fastMissed=0,processCount=0,threadCount=0;
+    double fastRate=0,cpu=0,memoryGB=0;
+    QString arch,collectorVersion;
+    QStringList fastVariables;
+    bool hasSystem=false;
+};
+
 // Replays validation paths without inventing missing acquisition plans. Fast
 // Watch blocks are decoded only after recorded catalog and FAST-plan records
 // have established their schema. Point JSON stays raw until a matching point
@@ -35,12 +45,14 @@ public:
     const LiveModel &system() const {return system_;}
     const FastHistory &fast() const {return fast_;}
     const QHash<QString,PointHistory> &pointHistories() const {return pointHistories_;}
+    const ReplayEntryState &stateAt(int index) const {return states_.at(index);}
 
 private:
     bool applyConfig(const QJsonObject &object,QString &status);
     bool applyPoint(const QJsonObject &object,QString &status);
     ReplayDecodeStats stats_;
     QVector<QString> statuses_;
+    QVector<ReplayEntryState> states_;
     LiveModel system_;
     FastHistory fast_;
     QHash<QString,int> pointEvery_;
