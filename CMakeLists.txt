@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EmbWave VERSION 0.8.0 LANGUAGES CXX)
-set(EMBWAVE_MILESTONE "M12.1")
+project(EmbWave VERSION 0.8.1 LANGUAGES CXX)
+set(EMBWAVE_MILESTONE "M12.2")
 include(CTest)
 
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
@@ -111,7 +111,9 @@ add_library(monitor_ui STATIC
     desktop/point_history.cpp
     desktop/point_group.cpp
     desktop/frame_history.cpp
+    desktop/frame_compare.cpp
     desktop/frame_panel.cpp
+    desktop/frame_compare_panel.cpp
     desktop/frame_timeline.cpp
     desktop/fast_history.cpp
     desktop/source_view.cpp
@@ -193,6 +195,12 @@ if(BUILD_TESTING)
     add_executable(frame_timeline_test tests/frame_timeline_test.cpp)
     target_link_libraries(frame_timeline_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME frame_timeline COMMAND frame_timeline_test -platform offscreen)
+    add_executable(frame_compare_test tests/frame_compare_test.cpp)
+    target_link_libraries(frame_compare_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME frame_compare COMMAND frame_compare_test)
+    add_executable(frame_compare_panel_test tests/frame_compare_panel_test.cpp)
+    target_link_libraries(frame_compare_panel_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME frame_compare_panel COMMAND frame_compare_panel_test -platform offscreen)
     add_executable(point_frames_ui_live tests/point_frames_ui_live.cpp)
     target_link_libraries(point_frames_ui_live PRIVATE monitor_ui Qt6::Test)
     add_test(NAME point_frames_ui_live COMMAND point_frames_ui_live -platform offscreen)

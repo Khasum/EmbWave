@@ -1,4 +1,5 @@
 #include "frame_panel.h"
+#include "frame_compare_panel.h"
 #include "frame_timeline.h"
 
 #include <QCheckBox>
@@ -215,6 +216,7 @@ struct FramePanel::Impl {
     QPushButton *next=named(new QPushButton("下一帧 ›"),"frameNext");
     QPushButton *follow=named(new QPushButton("跟随最新"),"frameFollow");
     QPushButton *timelineMode=named(new QPushButton("连续时间线"),"frameTimelineMode");
+    QPushButton *compare=named(new QPushButton("双帧对比…"),"frameCompare");
     QCheckBox *abnormal=named(new QCheckBox("仅异常帧"),"frameAbnormal");
     QLineEdit *filter=named(new QLineEdit,"frameFind");
     QLabel *title=label();
@@ -241,6 +243,8 @@ struct FramePanel::Impl {
         timelineMode->setCheckable(true);
         timelineMode->setToolTip("在单帧阶段图与多帧连续时间线之间切换");
         bar->addWidget(timelineMode);
+        compare->setToolTip("选择两帧、共同零点并查看阶段和变量差值");
+        bar->addWidget(compare);
         title->setStyleSheet("font-size:15px;font-weight:600;color:palette(link)");
         title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bar->addWidget(title,1);
@@ -312,6 +316,18 @@ struct FramePanel::Impl {
         QObject::connect(timelineMode,&QPushButton::toggled,host,[this](bool on){
             timelineMode->setText(on?"单帧阶段图":"连续时间线");
             render();
+        });
+        QObject::connect(compare,&QPushButton::clicked,host,[this] {
+            const auto rows=history.window();
+            if (rows.size()<2) return;
+            const quint64 first=held?held:visible;
+            quint64 second=0;
+            const int at=ids.indexOf(first);
+            if (at>=0 && at+1<ids.size()) second=ids.at(at+1);
+            if (!second) for (const auto &row:rows) if (row.id!=first) {second=row.id;break;}
+            FrameCompareDialog dialog(host,group,rows,tags,first,second);
+            dialog.locate=[this](quint64 id,int lane){pin(id,lane);};
+            dialog.exec();
         });
     }
 

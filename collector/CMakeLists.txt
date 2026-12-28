@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(EmbWaveCollector VERSION 0.8.0 LANGUAGES CXX)
+    project(EmbWaveCollector VERSION 0.8.1 LANGUAGES CXX)
     include(CTest)
 endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
