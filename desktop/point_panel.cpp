@@ -1,8 +1,10 @@
 #include "point_panel.h"
 #include "point_history.h"
+#include "point_watch.h"
 #include "source_view.h"
 
 #include <QAbstractTableModel>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDockWidget>
 #include <QElapsedTimer>
@@ -17,12 +19,14 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableView>
 #include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace monitor {
@@ -78,27 +82,38 @@ struct Channel {
 // Bound visible history without confusing view eviction with acquisition loss.
 class EventTable final : public QAbstractTableModel {
     std::deque<PointEvent> rows;
+    QStringList fields;
     quint64 origin=0;
     int tid=0;
 public:
     using QAbstractTableModel::QAbstractTableModel;
-    void show(const PointHistory &log,int thread) {
+    void show(const PointHistory &log,int thread,const QStringList &names) {
+        if (fields==names && tid==thread && origin==log.origin() && rows.size()==log.events().size()
+                && (rows.empty() || rows.back().ordinal==log.received())) return;
         beginResetModel();
         rows=log.events();
+        fields=names;
         origin=log.origin();
         tid=thread;
         endResetModel();
     }
     int rowCount(const QModelIndex &p={}) const override {return p.isValid()?0:int(rows.size());}
-    int columnCount(const QModelIndex &p={}) const override {return p.isValid()?0:5;}
+    int columnCount(const QModelIndex &p={}) const override {return p.isValid()?0:5+int(fields.size());}
     QVariant headerData(int section,Qt::Orientation orientation,int role) const override {
         static const QStringList headings{"接收序号","相对时间 / μs","间隔 / μs","TID","CPU"};
-        if(role==Qt::DisplayRole && orientation==Qt::Horizontal) return headings.value(section);
+        if(role==Qt::DisplayRole && orientation==Qt::Horizontal)
+            return section<5?headings.value(section):fields.value(section-5);
         return {};
     }
     QVariant data(const QModelIndex &i,int role) const override {
         if (!i.isValid() || i.row()>=int(rows.size())) return {};
         const auto &v=rows[rows.size()-1-i.row()];
+        if (i.column()>=5) {
+            const auto &value=v.values.at(i.column()-5);
+            if (role==Qt::ToolTipRole || role==Qt::DisplayRole) return value.isNull()?QString("缺测"):value;
+            if (role==Qt::ForegroundRole && !value.isNull())
+                return FastHistory::color(i.column()-5);
+        }
         if (role==Qt::ToolTipRole) return QString("设备单调时间 %1 ns\n序号为实际接收顺序，间隔取相邻的两条记录。").arg(v.ns);
         if (role==Qt::TextAlignmentRole) return int(Qt::AlignCenter);
         if (role!=Qt::DisplayRole) return {};
@@ -183,7 +198,7 @@ public:
 } // namespace
 
 struct PointPanel::Impl : QObject {
-    enum Phase { Closed, Loading, Ready, Arming, Active, Disarming };
+    enum Phase { Closed, Loading, LoadingLocals, Ready, Arming, Active, Disarming };
     Phase phase=Closed;
     PointPanel *host;
     SourceView *source;
@@ -196,6 +211,22 @@ struct PointPanel::Impl : QObject {
     QLabel *timing=text({},"pointTiming");
     QLabel *summary=text({},"pointSummary");
     QLabel *outputTitle=text({},"pointOutputTitle");
+    QLabel *cursor=text({},"pointCursor");
+    QLabel *legend=text({},"pointLegend");
+    PointWatch *watch=new PointWatch;
+    QComboBox *view=id(new QComboBox,"pointView");
+    QCheckBox *stacked=id(new QCheckBox("分轨"),"pointStacked");
+    WatchChart *scope=id(new WatchChart,"pointScope");
+    QStackedWidget *charts=new QStackedWidget;
+    QList<PointField> capture;
+    QStringList fieldNames;
+    bool catalogReady=false;
+    quint64 markers[2]={};
+    int current=0;
+    qint64 endUs=0;
+    qint64 drawnEnd=0;
+    int drawnSpan=0;
+    quint64 drawnLast=0;
     QComboBox *threads=id(new QComboBox,"pointThread");
     QSpinBox *every=id(new QSpinBox,"pointEvery");
     QComboBox *span=id(new QComboBox,"pointSpan");
@@ -223,6 +254,7 @@ struct PointPanel::Impl : QObject {
         :host(panel),source(src),right(r),bottom(b) {
         auto *box=new QVBoxLayout(settings);
         box->setContentsMargins(9,6,9,5);
+        box->setSpacing(3);
         auto *header=new QHBoxLayout;
         auto *mark=text("◆ A","live");
         header->addWidget(mark);
@@ -231,11 +263,13 @@ struct PointPanel::Impl : QObject {
         header->addWidget(title,1);
         header->addWidget(remove);
         box->addLayout(header);
+        auto *line=new QHBoxLayout;
         for (auto *label:{address,operation}) {
             label->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
             label->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            box->addWidget(label);
+            line->addWidget(label,label==address?3:2);
         }
+        box->addLayout(line);
         operation->setStyleSheet("color:palette(link);font:14px 'Consolas';");
         auto *trow=new QHBoxLayout;
         trow->addWidget(text("线程"));
@@ -252,7 +286,8 @@ struct PointPanel::Impl : QObject {
         opts->addWidget(every);
         opts->addWidget(text("次命中记录 1 次"));
         opts->addStretch();
-        box->addLayout(opts);
+        trow->addLayout(opts);
+        box->addWidget(watch,1);
         auto *actions=new QHBoxLayout;
         actions->addWidget(arm,1);
         arm->setStyleSheet("QPushButton:enabled { color:palette(link);border-color:palette(link);font-weight:600; }");
@@ -265,13 +300,16 @@ struct PointPanel::Impl : QObject {
         timing->setWordWrap(true);
         timing->setToolTip("统计最近最多 512 条实收事件，包含抽样和缺测影响。周期 Watch 的读权限与 Perf 授权独立。");
         box->addWidget(timing);
-        box->addStretch();
 
         auto *events=new QVBoxLayout(output);
         events->setContentsMargins(4,3,4,4);
         auto *bar=new QHBoxLayout;
         outputTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bar->addWidget(outputTitle,1);
+        view->addItems({"事件间隔","快照示波器"});
+        bar->addWidget(view);
+        stacked->setChecked(true);
+        bar->addWidget(stacked);
         for (int ms:{100,500,1000,2000,5000,10000})
             span->addItem(ms>=1000?QString("%1 s").arg(ms/1000):QString("%1 ms").arg(ms),ms);
         span->setCurrentIndex(2);
@@ -279,7 +317,12 @@ struct PointPanel::Impl : QObject {
         bar->addWidget(pause);
         pause->setCheckable(true);
         events->addLayout(bar);
-        events->addWidget(summary);
+        auto *counts=new QHBoxLayout;
+        counts->addWidget(summary,3);
+        cursor->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        counts->addWidget(cursor,2);
+        events->addLayout(counts);
+        cursor->setToolTip("点表格或波形冻结到所选事件。左键 A，右键或 Shift + 左键 B，滚轮缩放窗口。");
         summary->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         summary->setToolTip("过滤 = 命中 − 按每 N 次应记录的组数。缺失在卸载后按应收 / 实收再次核对。图表和列表保留最近 16,384 条。");
         auto *split=new QSplitter;
@@ -299,9 +342,20 @@ struct PointPanel::Impl : QObject {
         table->horizontalHeader()->setSectionResizeMode(2,QHeaderView::Interactive);
         table->setColumnWidth(1,142);
         table->setColumnWidth(2,112);
-        split->addWidget(plot);
+        scope->setMinimumHeight(118);
+        auto *wave=new QWidget;
+        auto *v=new QVBoxLayout(wave);
+        v->setContentsMargins(0,0,0,0);
+        v->setSpacing(2);
+        legend->setTextFormat(Qt::RichText);
+        legend->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        v->addWidget(legend);
+        v->addWidget(scope,1);
+        charts->addWidget(plot);
+        charts->addWidget(wave);
+        split->addWidget(charts);
         split->addWidget(table);
-        split->setSizes({615,490});
+        split->setSizes({575,535});
         split->setChildrenCollapsible(false);
         events->addWidget(split,1);
         right->addTab(settings,"采集点");
@@ -318,8 +372,26 @@ struct PointPanel::Impl : QObject {
         connect(stop,&QPushButton::clicked,this,[this]{disarm();});
         connect(remove,&QPushButton::clicked,this,[this]{reset();});
         connect(span,&QComboBox::currentIndexChanged,this,[this]{draw();});
+        connect(view,&QComboBox::currentIndexChanged,this,[this](int i){
+            charts->setCurrentIndex(i);
+            stacked->setVisible(i==1);
+            draw();
+        });
+        connect(stacked,&QCheckBox::toggled,scope,&WatchChart::setStacked);
+        connect(table,&QTableView::pressed,this,[this](const QModelIndex &index){
+            if (index.isValid()) selectRow(index.row());
+        });
+        connect(table,&QTableView::activated,this,[this](const QModelIndex &index){
+            if (index.isValid()) selectRow(index.row());
+        });
+        scope->zoom=[this](int n){span->setCurrentIndex(std::clamp(span->currentIndex()+n,0,span->count()-1));};
+        scope->selectTime=[this](qint64 t,int i){selectTime(t,i);};
         connect(pause,&QPushButton::toggled,this,[this](bool hold){
-            if (hold) frozen=history; else frozen.reset();
+            if (hold) frozen=history;
+            else {
+                frozen.reset();
+                clearMarkers();
+            }
             pause->setText(hold?"继续显示":"暂停显示");
             draw();
             controls();
@@ -352,6 +424,7 @@ struct PointPanel::Impl : QObject {
     }
     void controls() {
         const bool connected=phase==Ready;
+        watch->setEditable(connected);
         threads->setEnabled(connected);
         refresh->setEnabled(point && !build.isEmpty() && (connected || phase==Closed));
         arm->setEnabled(connected && threads->currentIndex()>=0);
@@ -362,9 +435,34 @@ struct PointPanel::Impl : QObject {
         right->setTabText(1,busy()?"● 采集点 A":point?"采集点 A":"采集点");
         bottom->setTabText(1,busy()?"● 单点事件":"单点事件");
     }
-    void clearData() {
+    void clearMarkers() {
+        markers[0]=markers[1]=0;
+        current=0;
+        endUs=0;
+        table->clearSelection();
+        table->scrollToTop();
+    }
+    void clearData(QList<PointField> fields={}) {
         frozen.reset();
-        history=PointHistory(period);
+        clearMarkers();
+        drawnLast=0;
+        capture=std::move(fields);
+        fieldNames.clear();
+        QStringList key;
+        for (const auto &f:std::as_const(capture)) {
+            const auto c=FastHistory::color(int(fieldNames.size()));
+            fieldNames.append(f.name);
+            const auto color=scope->palette().base().color().lightness()>128?c.darker(140):c;
+            key.append(QString("<span style='color:%1'>■ &nbsp;%2</span>").arg(color.name(),f.name.toHtmlEscaped()));
+        }
+        legend->setText(key.join("&nbsp;&nbsp;&nbsp;"));
+        legend->setToolTip(Qt::convertFromPlainText(fieldNames.join("  ·  ")));
+        history=PointHistory(period,int(capture.size()));
+        watch->clearValues();
+        scope->setData({},span->currentData().toInt());
+        view->setVisible(!capture.isEmpty());
+        view->setCurrentIndex(capture.isEmpty()?0:1);
+        stacked->setVisible(!capture.isEmpty());
         sinceRows.invalidate();
         pause->setChecked(false);
         pc=0;
@@ -373,6 +471,9 @@ struct PointPanel::Impl : QObject {
     void reset() {
         retire();
         point.reset();
+        watch->hide();
+        watch->setFields({});
+        catalogReady=false;
         threads->clear();
         tid=0;period=1;threadName.clear();
         every->setValue(1);
@@ -400,6 +501,9 @@ struct PointPanel::Impl : QObject {
         }
         threads->clear();
         point=p;
+        catalogReady=false; // LIST can reuse the channel, never the previous instruction's locations.
+        watch->show();
+        watch->setFields({},"正在解析指令位置…");
         tid=0;threadName.clear();
         clearData();
         title->setText(location(p));
@@ -418,6 +522,7 @@ struct PointPanel::Impl : QObject {
             return;
         }
         retire();
+        catalogReady=false;
         SshConfig cfg;
         if (!host->configure || !host->configure(cfg))
             return status(Closed,"无法确认目标身份，请重新连接进程。");
@@ -438,6 +543,16 @@ struct PointPanel::Impl : QObject {
         const int n=every->value();
         const auto selected=point;
         const auto expected=channel;
+        const auto fields=watch->selection();
+        QStringList names;
+        QByteArrayList ids;
+        for (const auto &f:fields) {
+            names.append(f.name);
+            ids.append(QByteArray::number(f.id));
+        }
+        const auto detail=fields.isEmpty()?QString("仅记录设备时间、线程、CPU 和指令地址。"):
+            QString("同步快照 %1 项：%2\n由设备在同次命中的寄存器及必要的有限栈副本中取值。只传回所选值。")
+                .arg(fields.size()).arg(names.join("、"));
         QMessageBox dialog(QMessageBox::Question,"启用硬件执行断点",{},
                            QMessageBox::Yes|QMessageBox::Cancel,settings);
         dialog.setObjectName("pointConfirm");
@@ -445,8 +560,8 @@ struct PointPanel::Impl : QObject {
         dialog.setDefaultButton(QMessageBox::Cancel);
         dialog.setText(QString("%1\n%2\n%3   ·   %4\n%5\n\n每 %6 次命中记录 1 次，在指令执行前触发。"
             "\n占用该线程 1 个执行断点。每次命中都有额外开销，可能影响实时性。"
-            "\n仅记录设备时间、线程、CPU 和指令地址。重新开始会清空上次事件。%7")
-            .arg(identity,name,location(*point),hex(point->pc),point->instruction,QString::number(n),
+            "\n%7\n重新开始会清空上次事件。%8")
+            .arg(identity,name,location(*point),hex(point->pc),point->instruction,QString::number(n),detail,
                 point->verified?QString():QString("\n\n源码与构建版本未经验证，请确认对应关系。")));
         if (dialog.exec()!=QMessageBox::Yes || phase!=Ready || channel!=expected || point!=selected) return;
         if (!source->canArm(*point)) {
@@ -454,10 +569,11 @@ struct PointPanel::Impl : QObject {
             return;
         }
         tid=id;period=n;threadName=name;
-        clearData();
+        clearData(fields);
         status(Arming,"正在挂载断点…");
         channel->send("ARM "+build.toLatin1()+' '+QByteArray::number(tid)+' '+stamp.toLatin1()+' '+
-                      QByteArray::number(point->offset)+' '+QByteArray::number(period));
+                      QByteArray::number(point->offset)+' '+QByteArray::number(period)+
+                      (ids.isEmpty()?QByteArray{}:' '+ids.join(',')));
     }
     void disarm() {
         if ((phase!=Active && phase!=Arming) || !channel) return;
@@ -496,12 +612,33 @@ struct PointPanel::Impl : QObject {
                 if (id==oldId && ticks==oldStart) selected=threads->count()-1;
             }
             threads->setCurrentIndex(selected>=0?selected:(list.size()==1?0:-1));
-            return status(Ready,list.isEmpty()?"未发现可用线程":QString("%1 个线程   ·   选择执行该行的线程后开始采集。").arg(list.size()));
+            if (!catalogReady) {
+                status(LoadingLocals,"正在按所选指令解析局部变量位置…");
+                channel->send("LOCALS "+build.toLatin1()+' '+QByteArray::number(point->offset));
+                return;
+            }
+            return ready();
+        }
+        if (type=="locals" && phase==LoadingLocals) {
+            if (!point || obj["buildId"].toString()!=build || obj["offset"].toString()!=QString::number(point->offset))
+                return failed("变量目录与所选指令不匹配，请重新选择采集点。");
+            QString note;
+            QList<PointField> fields;
+            if (!parsePointFields(obj,fields,note)) return failed("局部变量目录无效，已关闭采集点通道。");
+            watch->setFields(fields,note);
+            catalogReady=true;
+            ready();
+            draw();
+            return;
         }
         if (type=="armed" && (phase==Arming || (phase==Disarming && !pc))) {
             pc=obj["pc"].toString().toULongLong();
             if(!pc || obj["tid"].toInt()!=tid || obj["every"].toInt()!=period)
                 return failed("挂载结果与选择不匹配");
+            QJsonArray expected;
+            for (const auto &f:std::as_const(capture)) expected.append(f.id);
+            if ((obj.contains("ids") && !obj["ids"].isArray()) || obj["ids"].toArray()!=expected)
+                return failed("挂载的变量与选择不匹配");
             address->setText(QString("运行 PC %1     文件偏移 %2").arg(hex(pc),hex(point->offset)));
             if(phase==Arming) status(Active,"已挂载  ·  等待该线程执行到所选指令。");
             dirty=true;
@@ -525,6 +662,102 @@ struct PointPanel::Impl : QObject {
             return;
         }
         failed("未知或乱序的事件响应，请重连目标。");
+    }
+    void ready() {
+        status(Ready,!threads->count()?QString("未发现可用线程"):
+            QString("%1 个线程   ·   可勾选变量，留空仅采集事件。").arg(threads->count()));
+    }
+    const PointHistory &displayed() const {return frozen?*frozen:history;}
+    const PointEvent *eventAt(quint64 ordinal) const {
+        const auto &rows=displayed().events();
+        if (rows.empty() || ordinal<rows.front().ordinal || ordinal>rows.back().ordinal) return nullptr;
+        return &rows[ordinal-rows.front().ordinal];
+    }
+
+    // WatchChart works in microseconds. Keep cursor identity and delta in the
+    // original event domain: multiple records may share the same timestamp.
+    qint64 timeUs(const PointEvent &e) const {
+        return qint64((e.ns-displayed().origin())/1000)+1;
+    }
+    void mark(quint64 ordinal,int index) {
+        if (!eventAt(ordinal)) return;
+        if (!frozen && busy()) pause->setChecked(true);
+        current=index;
+        markers[index]=ordinal;
+        draw();
+        const auto &rows=displayed().events();
+        const int row=int(rows.back().ordinal-ordinal);
+        table->selectRow(row);
+        table->scrollTo(model->index(row,0),QAbstractItemView::EnsureVisible);
+    }
+    void selectRow(int row) {
+        if (capture.isEmpty() || row<0 || row>=model->rowCount()) return;
+        mark(model->index(row,0).data().toULongLong(),0);
+    }
+    void selectTime(qint64 t,int index) {
+        const auto &rows=displayed().events();
+        if (rows.empty() || t<timeUs(rows.front()) || t>timeUs(rows.back())) return;
+        auto nearest=std::lower_bound(rows.cbegin(),rows.cend(),t,
+            [this](const auto &e,qint64 wanted){return timeUs(e)<wanted;});
+        if (nearest!=rows.cbegin() && t-timeUs(*(nearest-1))<=timeUs(*nearest)-t) --nearest;
+        mark(nearest->ordinal,index);
+    }
+
+    void plotSnapshot() {
+        const auto &rows=displayed().events();
+        const auto *focus=eventAt(markers[current]);
+        const auto *a=eventAt(markers[0]),*b=eventAt(markers[1]);
+        const auto *shown=focus?focus:rows.empty()?nullptr:&rows.back();
+        const auto ordinal=shown?shown->ordinal:quint64(0);
+        cursor->setProperty("ordinal",ordinal);
+        scope->setProperty("ordinal",ordinal);
+        scope->setProperty("channels",int(capture.size()));
+        cursor->setVisible(!capture.isEmpty());
+        if (!shown || capture.isEmpty()) {
+            cursor->setText("等待命中");
+            scope->setViewport(0);
+            return;
+        }
+        watch->showEventValues(capture,*shown);
+        QString label=QString("%1  #%2   ·   %3 μs").arg(focus?(current?"B":"A"):"Watch")
+            .arg(ordinal).arg(fixedUs(shown->ns-displayed().origin()));
+        if (a && b) label+="   Δt "+fixedUs(std::max(a->ns,b->ns)-std::min(a->ns,b->ns))+" μs";
+        if (std::any_of(shown->values.cbegin(),shown->values.cend(),
+                [](const auto &s){return s.isNull();})) label+="   ·   部分缺测";
+        cursor->setText(label);
+        if (view->currentIndex()!=1) return;
+        const auto ms=span->currentData().toInt();
+        const qint64 width=ms*1000;
+        const auto now=timeUs(rows.back());
+        if (!focus) endUs=now;
+        else if (timeUs(*focus)<endUs-width || timeUs(*focus)>endUs)
+            endUs=std::min(now,timeUs(*focus)+width/2);
+        scope->setViewport(endUs,a?timeUs(*a):-1,b?timeUs(*b):-1);
+        // During cursor drags the viewport and samples usually stay the
+        // same. Avoid reparsing every value in the window on every move.
+        if (drawnLast==rows.back().ordinal && drawnEnd==endUs && drawnSpan==ms) return;
+        drawnLast=rows.back().ordinal;
+        drawnEnd=endUs;
+        drawnSpan=ms;
+
+        auto begin=std::lower_bound(rows.cbegin(),rows.cend(),endUs-width,
+            [this](const auto &e,qint64 t){return timeUs(e)<t;});
+        auto end=std::upper_bound(begin,rows.cend(),endUs,
+            [this](qint64 t,const auto &e){return t<timeUs(e);});
+        QList<WatchTrace> traces;
+        for(int i=0;i<capture.size();++i) {
+            WatchTrace trace{capture.at(i).name,FastHistory::color(i),{}};
+            trace.points.reserve(end-begin);
+            for (auto it=begin;it!=end;++it) {
+                const auto &value=it->values.at(i);
+                // Plotting may round the ordinate. Always retain exact text
+                // for integer offsets, hover readouts, Watch and the table.
+                const auto y=value.isNull()?std::numeric_limits<double>::quiet_NaN():value.toDouble();
+                trace.points.append({timeUs(*it),y,value});
+            }
+            traces.append(std::move(trace));
+        }
+        scope->setData(traces,ms);
     }
     void draw() {
         const auto &log=frozen?*frozen:history;
@@ -553,8 +786,25 @@ struct PointPanel::Impl : QObject {
         summary->setProperty("filtered",log.filtered());
         summary->setProperty("received",log.received());
         summary->setProperty("lost",log.missing());
-        model->show(log,tid);
-        plot->showEvents(log,span->currentData().toInt());
+        const bool resize=model->columnCount()!=5+fieldNames.size();
+        model->show(log,tid,fieldNames);
+        if (resize) {
+            auto *header=table->horizontalHeader();
+            header->setStretchLastSection(false);
+            header->setSectionResizeMode(fieldNames.isEmpty()?QHeaderView::Stretch:QHeaderView::Interactive);
+            for (int i:{1,2}) header->setSectionResizeMode(i,QHeaderView::Interactive);
+            table->setColumnWidth(1,fieldNames.isEmpty()?142:106);
+            table->setColumnWidth(2,fieldNames.isEmpty()?112:84);
+            if (!fieldNames.isEmpty()) {
+                table->setColumnWidth(0,66);
+                table->setColumnWidth(3,57);
+                table->setColumnWidth(4,50);
+                for (int i=0;i<capture.size();++i) table->setColumnWidth(i+5,capture.at(i).bytes==8?148:86);
+                header->setStretchLastSection(true);
+            }
+        }
+        if (view->currentIndex()==0) plot->showEvents(log,span->currentData().toInt());
+        plotSnapshot();
         dirty=false;
     }
     void drain() {
@@ -572,9 +822,9 @@ struct PointPanel::Impl : QObject {
             if(!channel) return;
         }
         if(!result.isEmpty()) return failed(result);
-        if((phase==Arming || phase==Disarming || phase==Loading) && deadline.elapsed()>25000)
+        if((phase==Arming || phase==Disarming || phase==Loading || phase==LoadingLocals) && deadline.elapsed()>25000)
             return failed("事件请求超时，已关闭观察通道");
-        if(dirty && !frozen && (output->isVisible() || !busy())) draw();
+        if(dirty && !frozen && (output->isVisible() || watch->isVisible() || !busy())) draw();
     }
 };
 

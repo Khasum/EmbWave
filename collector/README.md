@@ -1,4 +1,6 @@
-# embwave-collector · M11.1
+# embwave-collector · M11.2
+
+**M11.2 命中快照。** 在单点通道发送 `LOCALS BUILD_ID FILE_OFFSET` 查看当前指令的局部变量及参数。ARM 可同时选择 1～8 个变量 ID。各字段从同次命中的通用寄存器或有限栈副本还原。只返回指定数值，缺测为 null。详见[协议、限制和实测](../docs/m112-local-snapshots.md)。
 
 **M11.1 单点事件。** `--point PID START_TICKS BOOT_ID` 核对主程序映像和线程身份。显式确认后在一个 TID 上启用一个 Perf 硬件执行断点，输出设备单调时间、CPU 和计数。支持每 N 次命中抽样、显式卸载和异常释放。无自动提权，无需 Uprobe。协议和双平台验证见 [M11.1 单点采集](../docs/m111-source-points.md)。
 
@@ -9,6 +11,8 @@
 **M9 变量观察。** 桌面端在用户打开变量波形时另启 `--watch PID START_TICKS BOOT_ID` 通道，只订阅目标主程序 DWARF 目录中的数值。直接观察需要相应调试权限。若系统仅允许父进程调试子进程，可在允许启动业务的 Linux 终端手动执行 `./embwave-collector --watch-run ./program [args...]`，由父进程向本机同 UID 的观察端提供此实例的只读订阅。无需打开网络端口或更改系统调试策略。详见[操作与边界](../docs/user-guide.md)和[变量协议](../docs/m9-watch.md)。
 
 ## 在目标 Linux 上构建
+
+构建局部快照功能需 elfutils 与 libelf 开发头文件（Ubuntu 的 `libdw-dev`、`libelf-dev`）。若使用 SDK，传入 `-DEMBWAVE_DW_INCLUDE_DIR=/path/to/usr/include`。运行时通过设备上的 `libdw.so.1` 解析。缺少开发头文件的构建仍可监控和采集事件，不能生成带快照功能的 Windows 便携包。
 
 要求 C++17、CMake 3.16 及以上版本。已验证 GCC 9.4 与 13.3。Linux 根工程默认仅构建采集器，Qt 桌面端由 `EMBWAVE_BUILD_DESKTOP` 控制。以下命令从仓库根目录运行，兼容 Orin 上的 CMake 3.16。
 
@@ -53,10 +57,10 @@ build-linux/collector/embwave-collector --count 10 | python3 tools/preview.py --
 **Windows 远程预览** 需要本机 Python 和 OpenSSH。指定已编译的 Linux 目标文件，首次连接请核对 SSH 主机指纹。可用 `--known-hosts FILE` 限定已核对的密钥文件并拒绝未知密钥。临时目录在设备 `/tmp` 下，需要可写、允许执行。命令默认采 10 帧，远程预览的 `--count` 范围为 1～3600。脚本在设备端使用 shell 临时文件，结束时尝试清理，中断后应检查是否有本会话残留。
 
 ```powershell
-python tools/preview.py --target user@device --binary dist/EmbWave-0.4.0-M11.1-Windows-x64/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
+python tools/preview.py --target user@device --binary dist/EmbWave-0.5.0-M11.2-Windows-x64/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
 ```
 
-将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-0.4.0-M11.1-Windows-x64/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-0.5.0-M11.2-Windows-x64/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
 
 ## M5 按需读取可执行文件路径
 

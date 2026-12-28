@@ -40,6 +40,40 @@ int main() {
     CHECK(full.events().size()==PointHistory::capacity && full.events().front().ordinal==513);
     CHECK(full.origin()==1 && full.received()==16896 && full.missing()==0);
     CHECK(full.append(frame("16896"),true));
+    QJsonObject field{{"id",0},{"name","frame_id"},{"type","uint64_t"},{"location","x2"},
+                      {"kind","u"},{"bytes",8},{"reason",""}};
+    auto unsupported=field;
+    unsupported["id"]=1;
+    unsupported["name"]="echoes";
+    unsupported["reason"]="array";
+    unsupported["bytes"]=0;
+    QJsonObject catalog{{"type","locals"},{"note",""},{"fields",QJsonArray{field,unsupported}}};
+    QList<PointField> fields;
+    QString note;
+    CHECK(parsePointFields(catalog,fields,note));
+    CHECK(fields.size()==2 && fields[0].name=="frame_id" && !fields[1].reason.isEmpty());
+    catalog["fields"]=QJsonArray{field,field};
+    CHECK(!parsePointFields(catalog,fields,note) && fields.size()==2);
+    field["bytes"]=9;
+    catalog["fields"]=QJsonArray{field};
+    CHECK(!parsePointFields(catalog,fields,note));
+    PointHistory locals(1,3);
+    const QJsonArray sameTick{"9007199254740993",1,QJsonArray{"18446744073709551615","-9223372036854775808",QJsonValue::Null}};
+    const QJsonArray second{"9007199254740993",1,QJsonArray{"9007199254740993","-4","1.25e-6"}};
+    CHECK(locals.append(frame("2",{sameTick,second}),false));
+    CHECK(locals.received()==2 && locals.events().back().delta==0);
+    CHECK(locals.events()[0].values[0]=="18446744073709551615");
+    CHECK(locals.events()[0].values[1]=="-9223372036854775808");
+    CHECK(locals.events()[0].values[2].isNull() && locals.events()[1].values[2]=="1.25e-6");
+    CHECK(!locals.append(frame("3",{first}),false));
+    for (const auto &bad:QList<QJsonArray>{{"1","2"},{"1",0,"3"},{"","2","3"},
+                                         {"NaN","2","3"},{"1","Inf","3"},{"1",true,"3"}}) {
+        CHECK(!locals.append(frame("4",{second,QJsonArray{"9007199254740993",1,bad}}),false));
+        CHECK(locals.received()==2);
+    }
+    CHECK(!PointHistory(1,9).append(frame("0"),false));
+    CHECK(!PointHistory().append(frame("1",{second}),false));
+    CHECK(locals.append(frame("2"),true));
     SshConfig c;
     c.point=true;c.watchPid=101;c.watchStart=129;
     c.watchBoot="00000000-0000-0000-0000-000000000001";

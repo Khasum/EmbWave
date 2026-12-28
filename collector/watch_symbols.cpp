@@ -153,7 +153,7 @@ bool unchanged(const struct stat &st, int fd) {
            st.st_ctim.tv_nsec == now.st_ctim.tv_nsec;
 }
 
-Resolution resolve(int exeFd) {
+Resolution resolve(int exeFd,int *symbols=nullptr) {
     Resolution r;
     r.image = identifyElf(exeFd);
     r.exe = fileName(exeFd);
@@ -161,6 +161,10 @@ Resolution resolve(int exeFd) {
     const auto &link = r.image.debugLink;
     if (r.image.embedded) {
         r.note = "主程序内嵌 DWARF";
+        if (symbols) {
+            *symbols=fcntl(exeFd,F_DUPFD_CLOEXEC,3);
+            return r;
+        }
         r.parse(exeFd,exeFd);
         // An unsupported compressed section can still have a matching,
         // uncompressed sidecar. Keep the specific error if none exists.
@@ -239,13 +243,16 @@ Resolution resolve(int exeFd) {
             r.note = id.empty() ? "已匹配外部 DWARF（仅 Debuglink CRC）" :
                     link.empty() ? "已匹配外部 DWARF（Build ID）" :
                                    "已匹配外部 DWARF（Build ID 和 Debuglink CRC）";
-            r.parse(exeFd,file.fd);
-            if (r.code == "invalid") continue;
+            if (!symbols) {
+                r.parse(exeFd,file.fd);
+                if (r.code == "invalid") continue;
+            }
             if (!unchanged(st,file.fd)) {
                 r.catalog = {};
                 throw std::runtime_error("解析期间外部调试文件发生变化，请重新选择");
             }
             r.debug = path;
+            if (symbols) *symbols=fcntl(file.fd,F_DUPFD_CLOEXEC,3);
             return r;
         } catch (const std::runtime_error &e) {
             r.code = "invalid";
@@ -278,6 +285,13 @@ std::string error(std::string_view code, std::string_view message) {
            ",\"probeNote\":" + jsonString(probeNote()) + "}";
 }
 } // namespace
+
+int openPointSymbols(int exeFd) {
+    int fd=-1;
+    const auto result=resolve(exeFd,&fd);
+    if (fd<0) throw std::runtime_error("无法打开匹配的调试信息。"+result.note);
+    return fd;
+}
 
 SymbolCatalog discoverSymbols(int exeFd) {
     auto r = resolve(exeFd);

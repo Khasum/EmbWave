@@ -1,10 +1,14 @@
 # EmbWave
 
-A Windows desktop monitor for embedded Linux devices with SSH deployment, live system and process metrics, cross-device dashboards, and read-only waveforms for C/C++ variables.
+A Windows desktop monitor for embedded Linux devices with SSH deployment, live system and process metrics, cross-device dashboards, and source-triggered snapshots of C/C++ local variables.
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.4.0 · M11.1 源码行采集点**　在 Windows 调试工作区选中源码行、指令和线程，通过 Linux Perf 硬件执行断点记录命中。可实时查看事件、间隔、CPU、命中和缺失，支持每 N 次抽样、暂停显示、卸载后回看。无需修改业务源码或启用 Uprobe。每次命中会影响执行时序。本阶段采集事件元数据，尚不提供命中时的局部变量快照。[单点实测与复现](docs/m111-source-points.md) · [M11.0 硬件评估](docs/m11-hardware-breakpoints.md)
+**V0.5.0 · M11.2 局部变量同步快照**　在调试工作区选择源码行、指令和线程，勾选最多 8 个局部变量或函数参数。设备用 Perf 硬件执行断点采集同一次命中的值。点击事件行或拖动示波器游标，Watch 会显示这一组读数。支持 64 位整数精确显示、独立调试文件和缺测标记。[试用步骤](docs/user-guide.md#44-按源码行同步查看局部变量) · [双平台实测与限制](docs/m112-local-snapshots.md)
+
+![Windows 上位机显示 Orin 三个变量的同步快照，选中事件与波形游标联动](docs/m112/orin-snapshot.png)
+
+**M11.1 源码行采集点**　不勾选变量时只记录事件。可查看指令命中时间、间隔、CPU 和缺失，支持每 N 次抽样、暂停显示和卸载后回看。无需修改已有业务源码或启用 Uprobe。每次命中会影响执行时序。[单点实测](docs/m111-source-points.md) · [M11.0 硬件评估](docs/m11-hardware-breakpoints.md)
 
 ![Windows 调试工作区通过 SSH 显示 Orin 上指定线程的硬件断点事件](docs/m111/orin-point.png)
 
@@ -14,7 +18,7 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
-**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了 9 张界面效果图、采集与源码映射方案、连续时间线交互及分阶段验收场景。局部变量快照、多点关联、跨线程时间线和离线回放仍在规划中。
+**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了 9 张界面效果图、采集与源码映射方案、连续时间线交互及分阶段验收场景。多点关联、跨线程时间线和离线回放仍在规划中。
 
 [M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 
@@ -22,13 +26,13 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 ## 连接 Linux 设备
 
-1. 启动本地试用目录下的 `dist\EmbWave-0.4.0-M11.1-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+1. 启动本地试用目录下的 `dist\EmbWave-0.5.0-M11.2-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
 2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
 3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
 5. 网络中断后按配置重连。使用 **连接记录** 查看当前设备的状态变化。点击 **断开连接** 结束单台采集，或从 **设备** 菜单断开全部 SSH 连接。保存的设备配置不含密码和口令，重开应用需主动连接。
 
-通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M11.1 使用版本 0.4.0，系统快照、周期波形和单点事件分别走独立通道。请勿混用旧版二进制。
+通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M11.2 使用版本 0.5.0，系统快照、周期波形和单点事件分别走独立通道。请勿混用旧版二进制。构建带快照功能的 Linux 采集器需要 elfutils 与 libelf 开发头文件。运行时按需加载设备的 `libdw.so.1`，缺失时仍可采集单点事件。详见[采集器构建说明](collector/README.md)。
 
 ## 离线演示
 
@@ -76,7 +80,7 @@ ctest --test-dir build --output-on-failure
 
 ```powershell
 .\packaging\stage-mingw.ps1
-.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.4.0-M11.1-Windows-x64.zip
+.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.5.0-M11.2-Windows-x64.zip
 ```
 
 解压完整目录后按 **F1** 查看使用指南，**帮助 → 第三方组件** 可查依赖和许可材料。解压目录内的 `verify-portable.ps1` 会检查文件清单、完整性和离线启动。另有[可选的 Windows 沙盒验收方法](docs/m8-sandbox.md)。源代码采用 [MIT 许可证](LICENSE)，依赖保留各自的许可。
@@ -104,6 +108,7 @@ ctest --test-dir build -R ui_smoke --output-on-failure
 | [desktop/ssh_transport.cpp](desktop/ssh_transport.cpp) 与 [session.cpp](desktop/session.cpp) | SSH 认证、SFTP、部署、心跳和断线重连 |
 | [desktop/live_model.cpp](desktop/live_model.cpp) | Protobuf 校验、实机快照、缺测处理与进程实例历史 |
 | [desktop/overview.cpp](desktop/overview.cpp)、[process_page.cpp](desktop/process_page.cpp)、[dashboard_page.cpp](desktop/dashboard_page.cpp) | 三个页面及交互 |
+| [位置解析](collector/point_snapshot.cpp)、[同次采样](collector/point.cpp)、[命中 Watch](desktop/point_watch.h)、[事件面板](desktop/point_panel.cpp) | 局部变量与参数、Perf 硬件断点、事件回看和快照示波器 |
 | [变量目录](collector/watch_catalog.cpp)、[读数](collector/watch.cpp)、[窗口](desktop/watch_dialog.cpp)、[波形](desktop/watch_chart.cpp) | ELF/DWARF、进程实例校验、动态订阅与绘制 |
 | [desktop/trend.cpp](desktop/trend.cpp) | QPainter 趋势图、游标与缺测处理 |
 | [dashboard_model.cpp](desktop/dashboard_model.cpp)、[dashboard_canvas.cpp](desktop/dashboard_canvas.cpp)、[dashboard_editor.cpp](desktop/dashboard_editor.cpp) | 指标与布局模型、版本化 JSON、网格画布、指标树和属性面板 |

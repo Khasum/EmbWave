@@ -1,7 +1,11 @@
 #include "point.h"
+#include "point_snapshot.h"
 #include "sampler.h"
 #include "watch.h"
 
+#if defined(__x86_64__) || defined(__aarch64__)
+#include <asm/perf_regs.h>
+#endif
 #include <dirent.h>
 #include <elf.h>
 #include <fcntl.h>
@@ -19,9 +23,11 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -37,6 +43,22 @@ constexpr uint64_t leaseNs = 15000000000ULL;
 constexpr uint64_t flushNs = 32000000ULL;
 constexpr uint64_t idleNs = 500000000ULL;
 constexpr size_t maxThreads = 8192;
+constexpr unsigned stackBytes = 1024;
+constexpr unsigned maxFields = 8;
+
+#if defined(__aarch64__)
+constexpr unsigned spReg=PERF_REG_ARM64_SP;
+bool gpr(int reg) {return reg>=PERF_REG_ARM64_X0 && reg<=PERF_REG_ARM64_SP;}
+#elif defined(__x86_64__)
+constexpr unsigned spReg=PERF_REG_X86_SP;
+bool gpr(int reg) {
+    return (reg>=PERF_REG_X86_AX && reg<=PERF_REG_X86_SP) ||
+           (reg>=PERF_REG_X86_R8 && reg<=PERF_REG_X86_R15);
+}
+#else
+constexpr unsigned spReg=0;
+bool gpr(int) {return false;}
+#endif
 
 struct File {
     int fd;
@@ -335,12 +357,152 @@ struct Event {
 };
 static_assert(sizeof(Event)==40);
 
+// A record may wrap anywhere, including in a register or an individual scalar.
+// Only advance within the current record, never into adjacent event data.
+struct Record {
+    const unsigned char *ring;
+    uint64_t size,at,left;
+
+    void copy(void *dst,uint64_t bytes,uint64_t skip=0) const {
+        if (skip>left || bytes>left-skip) invalidRecord();
+        const auto off=(at+skip)%size,part=std::min(bytes,size-off);
+        std::memcpy(dst,ring+off,part);
+        if (part<bytes) std::memcpy(static_cast<unsigned char*>(dst)+part,ring,bytes-part);
+    }
+    void advance(uint64_t bytes) {
+        if (bytes>left) invalidRecord();
+        at+=bytes;
+        left-=bytes;
+    }
+    template<typename T> T take() {
+        T item;
+        copy(&item,sizeof(item));
+        advance(sizeof(item));
+        return item;
+    }
+};
+
+bool supported(const Field &field) {
+    if (!field.reason.empty() || !gpr(field.reg)) return false;
+    if (field.kind=='f') return field.bytes==4 || field.bytes==8;
+    if (field.kind!='i' && field.kind!='u' && field.kind!='b') return false;
+    return field.bytes==1 || field.bytes==2 || field.bytes==4 || field.bytes==8;
+}
+
+// Numeric strings preserve integer precision in JSON clients. An invalid field
+// occupies its own slot, so it cannot shift or invalidate its neighbours.
+string scalar(const Field &field,uint64_t raw) {
+    if (field.bytes<8) raw&=(uint64_t(1)<<(8*field.bytes))-1;
+    if (field.kind=='b') return raw ? "\"1\"" : "\"0\"";
+    if (field.kind=='f') {
+        double value;
+        if (field.bytes==4) {
+            float f;
+            std::memcpy(&f,&raw,sizeof(f));
+            value=f;
+        } else std::memcpy(&value,&raw,sizeof(value));
+        if (!std::isfinite(value)) return "null";
+        char text[48];
+        const int digits=field.bytes==4?std::numeric_limits<float>::max_digits10:
+                                        std::numeric_limits<double>::max_digits10;
+        std::snprintf(text,sizeof(text),"%.*g",digits,value);
+        return jsonString(text);
+    }
+    const auto sign=uint64_t(1)<<(8*field.bytes-1);
+    if (field.kind=='i' && (raw&sign)) return "\"-"+to_string(sign-(raw^sign))+"\"";
+    return "\""+to_string(raw)+"\"";
+}
+
+struct Selection {
+    std::vector<unsigned> ids;
+    std::vector<Field> fields;
+    uint64_t mask=0;
+    bool stack=false;
+
+    void select(const Catalogue &catalogue,string_view list) {
+        for (;;) {
+            const auto end=list.find(',');
+            const auto id=number(list.substr(0,end));
+            if (id>=catalogue.fields.size() || !supported(catalogue.fields[id]))
+                throw Error("locals","局部变量不存在或无法在此指令求值，请刷新目录后重选。");
+            if (ids.size()>=maxFields) throw Error("locals","一次最多采集 8 个局部变量。");
+            if (std::find(ids.begin(),ids.end(),id)!=ids.end())
+                throw Error("locals","重复选择了同一个局部变量。");
+            ids.push_back(unsigned(id));
+            const auto &f=catalogue.fields[id];
+            fields.push_back(f);
+            mask|=uint64_t(1)<<f.reg;
+            if (f.stack) {stack=true;mask|=uint64_t(1)<<spReg;}
+            if (end==list.npos) return;
+            list.remove_prefix(end+1);
+        }
+    }
+
+    string confirmed() const {
+        if (ids.empty()) return {};
+        string s=",\"ids\":[";
+        for (unsigned id:ids) {
+            if (s.back()!='[') s+=',';
+            s+=to_string(id);
+        }
+        return s+']';
+    }
+
+    // Resolve every field exclusively from this breakpoint's perf sample.
+    // No memory read after resuming the thread and no raw context on the wire.
+    void append(string &row,Record record) const {
+        if (!mask) {
+            if (record.left) invalidRecord();
+            return;
+        }
+        const auto abi=record.take<uint64_t>();
+        if (abi!=PERF_SAMPLE_REGS_ABI_NONE && abi!=PERF_SAMPLE_REGS_ABI_64) invalidRecord();
+        uint64_t regs[64]{};
+        if (abi==PERF_SAMPLE_REGS_ABI_64) {
+            for (unsigned i=0;i<64;++i)
+                if (mask&(uint64_t(1)<<i)) regs[i]=record.take<uint64_t>();
+        }
+        auto bytes=record;
+        bytes.left=0;
+        if (stack) {
+            const auto size=record.take<uint64_t>();
+            if (size>stackBytes) invalidRecord();
+            if (size) {
+                bytes=record;
+                record.advance(size);
+                bytes.left=record.take<uint64_t>(); // dyn_size, excluding unreadable padding
+                if (bytes.left>size) invalidRecord();
+            }
+        }
+        if (record.left) invalidRecord();
+        row+=",[";
+        for (const auto &f:fields) {
+            if (row.back()!='[') row+=',';
+            if (abi==PERF_SAMPLE_REGS_ABI_NONE) {row+="null";continue;}
+            uint64_t raw=regs[f.reg];
+            if (f.stack) {
+                const auto sp=regs[spReg],address=raw+uint64_t(f.offset);
+                if (!sp || (f.offset<0?address>raw:address<raw) || address<sp ||
+                    f.bytes>bytes.left || address-sp>bytes.left-f.bytes) {
+                    row+="null";
+                    continue;
+                }
+                raw=0;
+                bytes.copy(&raw,f.bytes,address-sp);
+            }
+            row+=scalar(f,raw);
+        }
+        row+=']';
+    }
+};
+
 class Point {
     const Target &target_;
     int tid_;
     string start_;
     File thread_,event_;
     Mapping ring_;
+    Selection selection_;
     uint64_t pc_,every_,tail_=0,lastTime_=0,hits_=0,samples_=0,lost_=0,throttle_=0;
     uint64_t nextReport_=0;
     bool armed_=false;
@@ -367,9 +529,9 @@ class Point {
         nextReport_=monotonicNs()+idleNs;
     }
 public:
-    Point(const Target &target,int tid,string_view start,uint64_t offset,uint64_t every)
+    Point(const Target &target,int tid,string_view start,uint64_t offset,uint64_t every,Selection selection)
         : target_(target),tid_(tid),start_(start),thread_(target.openThread(tid)),
-          pc_(target.address(offset)),every_(every) {
+          selection_(std::move(selection)),pc_(target.address(offset)),every_(every) {
         if (thread_.fd<0) threadGone();
         check();
         perf_event_attr a{};
@@ -386,12 +548,20 @@ public:
         a.comm_exec=1;
         a.read_format=PERF_FORMAT_TOTAL_TIME_ENABLED|PERF_FORMAT_TOTAL_TIME_RUNNING;
         a.sample_period=every;
-        // Metadata only. Do not request PERF_SAMPLE_PERIOD, which can alter
+        // Do not request PERF_SAMPLE_PERIOD, which can alter
         // every-N semantics on the software-event path in older kernels.
         a.sample_type=PERF_SAMPLE_IP|PERF_SAMPLE_TID|PERF_SAMPLE_TIME|PERF_SAMPLE_CPU;
+        if (selection_.mask) {
+            a.sample_type|=PERF_SAMPLE_REGS_USER;
+            a.sample_regs_user=selection_.mask;
+        }
+        if (selection_.stack) {
+            a.sample_type|=PERF_SAMPLE_STACK_USER;
+            a.sample_stack_user=stackBytes;
+        }
         a.use_clockid=1;
         a.clockid=CLOCK_MONOTONIC;
-        a.wakeup_events=256;
+        a.wakeup_events=selection_.stack?16:256;
         event_.fd=int(syscall(__NR_perf_event_open,&a,tid,-1,-1,PERF_FLAG_FD_CLOEXEC));
         if (event_.fd<0) perfFailure();
         ring_.setup(event_.fd);
@@ -409,7 +579,7 @@ public:
         check();
         readCount();
         out.send("{\"type\":\"armed\",\"tid\":"+to_string(tid_)+",\"every\":"+to_string(every_)+
-                 ",\"pc\":\""+to_string(pc_)+"\"}");
+                 ",\"pc\":\""+to_string(pc_)+"\""+selection_.confirmed()+"}");
         nextReport_=monotonicNs()+idleNs;
     }
     void drain(Channel &out,bool finish) {
@@ -424,33 +594,29 @@ public:
         const uint64_t size=meta->data_size;
         if (head-tail_>size) invalidRecord();
         const auto *data=reinterpret_cast<const unsigned char*>(meta)+meta->data_offset;
-        const auto copy=[&](void *dest,uint64_t n) {
-            const auto offset=tail_%size,part=std::min(n,size-offset);
-            std::memcpy(dest,data+offset,part);
-            if (part<n) std::memcpy(static_cast<unsigned char*>(dest)+part,data,n-part);
-        };
         unsigned n=0;
         string rows;
         while (tail_<head) {
             perf_event_header h{};
-            if (head-tail_<sizeof(h)) invalidRecord();
-            copy(&h,sizeof(h));
+            Record record{data,size,tail_,head-tail_};
+            record.copy(&h,sizeof(h));
             if (h.size<sizeof(h) || h.size>head-tail_) invalidRecord();
+            record.left=h.size;
             if (h.type==PERF_RECORD_SAMPLE) {
-                Event e{};
-                if (h.size!=sizeof(e)) invalidRecord();
-                copy(&e,sizeof(e));
+                const auto e=record.take<Event>();
                 if (e.pid!=uint32_t(target_.pid) || e.tid!=uint32_t(tid_) || e.pc!=pc_ ||
                     !e.ns || e.ns<lastTime_) invalidRecord();
                 lastTime_=e.ns;
                 ++samples_;
                 if (n) rows+=',';
-                rows+="[\""+to_string(e.ns)+"\","+to_string(e.cpu)+"]";
+                rows+="[\""+to_string(e.ns)+"\","+to_string(e.cpu);
+                selection_.append(rows,record);
+                rows+=']';
                 if (++n==256) {batch(out,rows); n=0; rows.clear();}
             } else if (h.type==PERF_RECORD_LOST) {
                 struct { perf_event_header header; uint64_t id,lost; } loss{};
                 if (h.size!=sizeof(loss)) invalidRecord();
-                copy(&loss,sizeof(loss));
+                record.copy(&loss,sizeof(loss));
                 lost_+=loss.lost;
             } else if (h.type==PERF_RECORD_THROTTLE) ++throttle_;
             else if (h.type==PERF_RECORD_COMM && (h.misc&PERF_RECORD_MISC_COMM_EXEC)) stale();
@@ -476,6 +642,40 @@ class Session {
     Channel &out_;
     uint64_t expires_=monotonicNs()+leaseNs,next_=0;
     string input_;
+    Catalogue catalogue_;
+    uint64_t cataloguedOffset_=0;
+
+    void locals(string_view args) {
+        const auto space=args.find(' ');
+        if (space==args.npos) throw Error("command","缺少源码位置参数。");
+        if (args.substr(0,space)!=target_.build) throw Error("build","局部变量目录与运行映像不匹配。");
+        const auto offset=number(args.substr(space+1));
+        target_.check();
+        target_.address(offset);
+        // Cache only the device's own validated location plan. The desktop
+        // selects IDs, never registers, addresses, byte counts or expressions.
+        catalogue_={};
+        try {
+            catalogue_=inspect(target_.exe.fd,offset);
+        } catch (const std::runtime_error &e) {
+            // Missing or unreadable symbols must not prevent event-only use.
+            catalogue_.note=e.what();
+        }
+        target_.check();
+        cataloguedOffset_=offset;
+        string s="{\"type\":\"locals\",\"buildId\":"+jsonString(target_.build)+
+                 ",\"offset\":\""+to_string(offset)+"\",\"note\":"+jsonString(catalogue_.note)+",\"fields\":[";
+        for (size_t i=0;i<catalogue_.fields.size();++i) {
+            const auto &f=catalogue_.fields[i];
+            if (i) s+=',';
+            const string reason=f.reason.empty() && !supported(f)?"当前架构不支持此类型或寄存器":f.reason;
+            s+="{\"id\":"+to_string(i)+",\"name\":"+jsonString(f.name)+",\"type\":"+jsonString(f.type)+
+                ",\"location\":"+jsonString(f.location)+",\"reason\":"+jsonString(reason)+
+                ",\"kind\":"+jsonString(string(1,f.kind))+",\"bytes\":"+to_string(f.bytes)+"}";
+        }
+        out_.send(s+"]}");
+        next_=monotonicNs()+idleNs;
+    }
 
     void arm(string_view args) {
         std::array<string_view,5> fields{};
@@ -485,14 +685,19 @@ class Session {
             if (field.empty()) throw Error("command","采集点参数不完整");
             args.remove_prefix(end==args.npos?args.size():end+1);
         }
-        if (!args.empty()) throw Error("command","多余的采集点参数");
         if (fields[0]!=target_.build) throw Error("build","采集点 Build ID 与运行映像不匹配，请重新选择进程");
         const auto tid=number(fields[1]),offset=number(fields[3]),every=number(fields[4]);
         number(fields[2]);
         if (!tid || tid>INT32_MAX || !every || every>1000000)
             throw Error("command","线程或抽样间隔超出允许范围");
         target_.check();
-        point_=std::make_unique<Point>(target_,int(tid),fields[2],offset,every);
+        Selection selection;
+        if (!args.empty()) {
+            if (offset!=cataloguedOffset_ || catalogue_.fields.empty())
+                throw Error("locals","请先获取当前采集点的局部变量目录。");
+            selection.select(catalogue_,args);
+        }
+        point_=std::make_unique<Point>(target_,int(tid),fields[2],offset,every,std::move(selection));
         point_->announce(out_);
         next_=monotonicNs()+flushNs;
     }
@@ -502,6 +707,8 @@ class Session {
         else if (!point_ && line=="LIST") {
             out_.send(target_.list());
             next_=monotonicNs()+idleNs;
+        } else if (!point_ && line.substr(0,7)=="LOCALS ") {
+            locals(line.substr(7));
         } else if (!point_ && line.substr(0,4)=="ARM ") {
             arm(line.substr(4));
         } else if (point_ && line=="DISARM") {

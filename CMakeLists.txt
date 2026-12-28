@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EmbWave VERSION 0.4.0 LANGUAGES CXX)
-set(EMBWAVE_MILESTONE "M11.1")
+project(EmbWave VERSION 0.5.0 LANGUAGES CXX)
+set(EMBWAVE_MILESTONE "M11.2")
 include(CTest)
 
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
@@ -34,6 +34,16 @@ if(EMBWAVE_BUILD_COLLECTOR)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/point_live.py"
                 $<TARGET_FILE:embwave-collector> $<TARGET_FILE:point-pipeline>)
             set_tests_properties(point_live PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77 LABELS hardware)
+            if(EMBWAVE_DW_INCLUDE_DIR)
+                add_test(NAME point_locals_live COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/point_locals_live.py"
+                    $<TARGET_FILE:embwave-collector> $<TARGET_FILE:point-locals>)
+                set_tests_properties(point_locals_live PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 LABELS hardware)
+                add_test(NAME point_locals_limits COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/point_locals_limits.py"
+                    $<TARGET_FILE:embwave-collector> "${CMAKE_CXX_COMPILER}")
+                set_tests_properties(point_locals_limits PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 LABELS hardware)
+            endif()
         endif()
     endif()
 endif()

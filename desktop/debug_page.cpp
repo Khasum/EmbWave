@@ -218,6 +218,14 @@ struct DebugPage::Impl : QObject {
         hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
         status->addWidget(target);
         status->addWidget(hint,1);
+        auto *pointHint=plain("命中快照与周期 Watch 独立授权。点事件行或波形暂停显示，左键定位 A，右键定位 B。","pointHint");
+        pointHint->setWordWrap(true);
+        pointHint->hide();
+        status->addWidget(pointHint,1);
+        connect(side,&QTabWidget::currentChanged,this,[this,pointHint](int index){
+            hint->setVisible(index!=1);
+            pointHint->setVisible(index==1);
+        });
         outer->addLayout(status);
         connect(open,&QPushButton::clicked,this,[this]{
             const int i=targets->findText(targets->currentText());
@@ -612,7 +620,7 @@ struct DebugPage::Impl : QObject {
         buildId=obj["buildId"].toString().left(128);
         const auto exe=obj["exe"].toString(),symbol=obj["debugFile"].toString();
         point->setTarget(buildId,identity);
-        diagnostics=QString("映像   %1\n架构   %2\nBuild ID   %3\n调试文件   %4\n%5\n%6\n%7\nPerf 执行断点独立检查授权与槽位，不依赖 Uprobe。")
+        diagnostics=QString("映像   %1\n架构   %2\nBuild ID   %3\n调试文件   %4\n%5\n%6\n%7\nPerf 执行断点独立检查授权与槽位，不依赖 Uprobe。\n选定指令后，命中快照面板会列出可观察的局部变量和不可用原因。")
              .arg(exe,obj["arch"].toString(),buildId,symbol.isEmpty()?(obj["embedded"].toBool()?"内嵌 DWARF":"未匹配"):symbol,
                   obj["symbolNote"].toString(),obj["probeNote"].toString(),obj["message"].toString());
         if (!exe.isEmpty() && (obj["embedded"].toBool() || !symbol.isEmpty())) {
