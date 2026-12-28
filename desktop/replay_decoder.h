@@ -34,6 +34,7 @@ public:
     QString statusAt(int index) const {return statuses_.value(index);}
     const LiveModel &system() const {return system_;}
     const FastHistory &fast() const {return fast_;}
+    const QHash<QString,PointHistory> &pointHistories() const {return pointHistories_;}
 
 private:
     bool applyConfig(const QJsonObject &object,QString &status);

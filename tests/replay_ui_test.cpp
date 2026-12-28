@@ -2,6 +2,7 @@
 #include "replay_dialog.h"
 
 #include <QApplication>
+#include <QPlainTextEdit>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <cstdio>
@@ -25,8 +26,10 @@ int main(int argc,char **argv) {
     CHECK(writer.close(error));
     ReplayDialog dialog(path);
     auto *table=dialog.findChild<QTableWidget *>();
-    CHECK(table && table->rowCount()==2 && table->columnCount()==5);
+    auto *details=dialog.findChild<QPlainTextEdit *>();
+    CHECK(table && table->rowCount()==2 && table->columnCount()==5 && details);
     dialog.show();
     app.processEvents();
+    CHECK(!details->toPlainText().isEmpty());
     return 0;
 }

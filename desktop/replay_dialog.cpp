@@ -5,7 +5,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSplitter>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -20,6 +22,7 @@ struct ReplayDialog::Impl : QObject {
     QLabel *status=new QLabel;
     QLabel *metadata=new QLabel;
     QTableWidget *table=new QTableWidget;
+    QPlainTextEdit *details=new QPlainTextEdit;
     QLineEdit *time=new QLineEdit;
     QPushButton *previous=new QPushButton("上一条");
     QPushButton *next=new QPushButton("下一条");
@@ -36,7 +39,14 @@ struct ReplayDialog::Impl : QObject {
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
         table->setAlternatingRowColors(true);
-        outer->addWidget(table,1);
+        auto *splitter=new QSplitter(Qt::Vertical);
+        splitter->addWidget(table);
+        details->setReadOnly(true);
+        details->setPlaceholderText("选择一个记录块查看解码详情");
+        splitter->addWidget(details);
+        splitter->setStretchFactor(0,4);
+        splitter->setStretchFactor(1,1);
+        outer->addWidget(splitter,1);
         auto *bar=new QHBoxLayout;
         bar->addWidget(previous);
         bar->addWidget(next);
@@ -62,6 +72,12 @@ struct ReplayDialog::Impl : QObject {
             const auto ns=time->text().trimmed().toULongLong(&ok);
             if (ok && source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
             else status->setText("没有找到不小于该设备时间的有效记录。");
+        });
+        connect(table,&QTableWidget::itemSelectionChanged,this,[this] {
+            const auto rows=table->selectionModel()->selectedRows();
+            if (rows.isEmpty()) return;
+            const auto sequence=table->item(rows.first().row(),0)->text().toULongLong();
+            refresh(sequence);
         });
         QString error;
         if (!source.open(path,error)) {
@@ -111,8 +127,36 @@ struct ReplayDialog::Impl : QObject {
         previous->setEnabled(source.position()>0);
         next->setEnabled(source.position()+1<source.size());
         const auto *entry=source.current();
-        if (entry) status->setText(QString("当前序号 %1 · %2 · %3")
+        if (!entry) return;
+        status->setText(QString("当前序号 %1 · %2 · %3")
             .arg(entry->sequence).arg(ReplaySource::kindName(entry->kind)).arg(source.statusText()));
+        const int index=source.position();
+        QString text=QString("当前块\n序号   %1\n类型   %2\n设备时间   %3 ns\n载荷   %4 bytes\n校验   %5")
+            .arg(entry->sequence).arg(ReplaySource::kindName(entry->kind))
+            .arg(entry->deviceNs).arg(entry->payload.size()).arg(decoder.statusAt(index));
+        const auto &stats=decoder.stats();
+        text+="\n\n文件级解码汇总\n"
+            +QString("系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 配置 %5 · Gap %6 · 无效 %7")
+                .arg(stats.snapshots).arg(stats.fastBlocks).arg(stats.pointFrames)
+                .arg(stats.pointEvents).arg(stats.configs).arg(stats.gaps).arg(stats.invalid);
+        if (entry->kind==RecordingKind::Snapshot) {
+            const auto &device=decoder.system().device();
+            text+="\n\n最后有效系统状态\n"
+                +QString("架构   %1\n进程   %2 · 线程 %3\nCPU   %4 %\n内存   %5 GiB\n采集器   %6")
+                    .arg(device.arch).arg(device.processCount).arg(device.threadCount)
+                    .arg(device.cpu,0,'f',1).arg(device.memoryGB,0,'f',3).arg(device.collectorVersion);
+        } else if (entry->kind==RecordingKind::FastEwf) {
+            const auto &fast=decoder.fast();
+            QStringList names;
+            for (const auto id:fast.selected()) names.append(fast.variables().value(id).name);
+            text+="\n\nWatch 文件级状态\n"
+                +QString("样本 %1 · 速率 %2 Hz · 漏周期 %3\n变量 %4")
+                    .arg(fast.samples()).arg(fast.rate(),0,'f',2).arg(fast.missed())
+                    .arg(names.isEmpty()?QString("—"):names.join("、"));
+        } else if (entry->kind==RecordingKind::Gap || entry->kind==RecordingKind::Config) {
+            text+="\n\n原始载荷\n"+QString::fromUtf8(entry->payload).left(4096);
+        }
+        details->setPlainText(text);
     }
 };
 
