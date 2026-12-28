@@ -1,10 +1,11 @@
 #include "frame_history.h"
 
 #include <QDebug>
+#include <cstdio>
 
 using namespace monitor;
 
-#define CHECK(x) do {if (!(x)) {qCritical("frame assertion at %d: %s",__LINE__,#x);return 1;}} while(false)
+#define CHECK(x) do {if (!(x)) {std::fprintf(stderr,"frame assertion at %d: %s\n",__LINE__,#x);return 1;}} while(false)
 
 int main() {
     FrameHistory h;
@@ -107,6 +108,18 @@ int main() {
     CHECK(!h.locate("B",2) && h.locate("B",cap+2)==constant);
     CHECK(h.find(constant)->ambiguous() && h.find(constant)->firstNs==5);
     CHECK(h.find(constant)->hits.at(1).size()==int(cap));
+    // M12.1 exposes a bounded chronological snapshot independently from
+    // recent(), which is newest-first for list navigation.
+    CHECK(h.reset({{"A",0},{"B",0}}));
+    const auto f1=add("A",1,100,{"1"});
+    const auto f3=add("A",3,300,{"3"});
+    const auto f2=add("B",2,200,{"2"});
+    const auto all=h.window();
+    CHECK(all.size()==3 && all.at(0).id==f1 && all.at(1).id==f2 && all.at(2).id==f3);
+    CHECK(h.window(101,299).size()==1 && h.window(101,299).first().id==f2);
+    CHECK(h.window(0,200).size()==2 && h.window(0,200).last().id==f2);
+    CHECK(h.window(0,0,2).size()==2 && h.window(0,0,2).first().id==f2);
+    CHECK(h.window(301).isEmpty() && h.window(0,99).isEmpty());
     CHECK(h.reset() && h.lanes().isEmpty() && !h.locate("A",1));
     return 0;
 }

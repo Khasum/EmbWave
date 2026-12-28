@@ -185,7 +185,8 @@ int main(int argc,char **argv) {
     auto *scope=page.findChild<QWidget*>("pointScope");
     auto *events=page.findChild<QTableView*>("pointTable");
     auto *prev=button("framePrev"),*next=button("frameNext"),*follow=button("frameFollow");
-    CHECK(list && stages && total && scope && events && prev && next && follow);
+    auto *timelineMode=button("frameTimelineMode");
+    CHECK(list && stages && total && scope && events && prev && next && follow && timelineMode);
     auto completeRow=[&](){
         if (running()!=4 || !list->isVisible()) return -1;
         for (int row=7;row+1<list->topLevelItemCount();++row) {
@@ -197,6 +198,12 @@ int main(int argc,char **argv) {
         return -1;
     };
     CHECK(QTest::qWaitFor([&]{return completeRow()>=0;},15000));
+    stage="render continuous timeline";
+    timelineMode->click();
+    CHECK(timelineMode->isChecked() && timelineMode->text()=="单帧阶段图");
+    QTest::qWait(120);
+    timelineMode->click();
+    CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");
     auto rowAt=[&](int i){return stages->topLevelItem(i);};
     auto stamp=[&](int i){return rowAt(i)->data(0,Qt::UserRole).toULongLong();};
     auto reading=[&](const QString &name){

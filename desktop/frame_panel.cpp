@@ -214,6 +214,7 @@ struct FramePanel::Impl {
     QPushButton *prev=named(new QPushButton("‹ 上一帧"),"framePrev");
     QPushButton *next=named(new QPushButton("下一帧 ›"),"frameNext");
     QPushButton *follow=named(new QPushButton("跟随最新"),"frameFollow");
+    QPushButton *timelineMode=named(new QPushButton("连续时间线"),"frameTimelineMode");
     QCheckBox *abnormal=named(new QCheckBox("仅异常帧"),"frameAbnormal");
     QLineEdit *filter=named(new QLineEdit,"frameFind");
     QLabel *title=label();
@@ -237,6 +238,9 @@ struct FramePanel::Impl {
         bar->addWidget(prev);
         bar->addWidget(next);
         bar->addWidget(follow);
+        timelineMode->setCheckable(true);
+        timelineMode->setToolTip("在单帧阶段图与多帧连续时间线之间切换");
+        bar->addWidget(timelineMode);
         title->setStyleSheet("font-size:15px;font-weight:600;color:palette(link)");
         title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         bar->addWidget(title,1);
@@ -304,6 +308,11 @@ struct FramePanel::Impl {
             pin(visible,lane,candidates->itemData(i).toULongLong());
         });
         chart->picked=[this](int index){pin(visible,index);};
+        chart->framePicked=[this](quint64 id,int index){pin(id,index);};
+        QObject::connect(timelineMode,&QPushButton::toggled,host,[this](bool on){
+            timelineMode->setText(on?"单帧阶段图":"连续时间线");
+            render();
+        });
     }
 
     void resume() {
@@ -396,7 +405,11 @@ struct FramePanel::Impl {
         populateList(index);
         total->setProperty("ns",QVariant{});
         total->clear();
-        chart->setFrame(tags,row,held?lane:-1);
+        if (timelineMode->isChecked()) {
+            chart->setFrames(tags,history.window(),held?held:visible,held?lane:-1);
+        } else {
+            chart->setFrame(tags,row,held?lane:-1);
+        }
         stages->setVisible(row);
         if (!row) {
             candidates->hide();

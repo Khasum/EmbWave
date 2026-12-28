@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <limits>
 #include <vector>
 
 namespace monitor {
@@ -44,6 +45,10 @@ public:
     void append(const QString &tag,const PointEvent &event);
     const QList<FrameLane> &lanes() const {return lanes_;}
     QList<quint64> recent(int limit=capacity) const;
+    // Return copies in ascending device-time order. A zero bound is open.
+    // The limit is applied to the newest rows in the requested interval.
+    QList<FrameRow> window(quint64 firstNs=0, quint64 lastNs=0,
+                           int limit=capacity) const;
     const FrameRow *find(quint64 id) const;
     quint64 locate(const QString &tag,quint64 ordinal) const;
     quint64 invalid() const {return invalid_;}

@@ -157,6 +157,20 @@ QList<quint64> FrameHistory::recent(int limit) const {
     return ids;
 }
 
+QList<FrameRow> FrameHistory::window(quint64 firstNs, quint64 lastNs, int limit) const {
+    QList<FrameRow> rows;
+    if (limit<=0 || rows_.empty()) return rows;
+    const auto begin=firstNs?byTime_.lower_bound({firstNs,0}):byTime_.begin();
+    const auto end=lastNs?byTime_.upper_bound({lastNs,std::numeric_limits<quint64>::max()}):byTime_.end();
+    for (auto it=begin;it!=end;++it) {
+        const auto row=rows_.find(it->second);
+        if (row!=rows_.end()) rows.append(row->second);
+    }
+    if (rows.size()>limit)
+        rows=rows.mid(rows.size()-limit);
+    return rows;
+}
+
 const FrameRow *FrameHistory::find(quint64 id) const {
     const auto it=rows_.find(id);
     return it==rows_.end()?nullptr:&it->second;

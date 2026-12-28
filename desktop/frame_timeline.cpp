@@ -31,17 +31,36 @@ FrameTimeline::FrameTimeline(QWidget *parent) : QWidget(parent) {
 }
 
 void FrameTimeline::setFrame(const QStringList &tags,const FrameRow *row,int selected) {
+    mode_=Mode::Single;
     if (tags!=tags_) first_=1;
     if (selected!=selected_ && selected>0 && (selected<first_ || selected>=first_+visible_))
         first_=std::max(1,selected-visible_/2);
     tags_=tags;
     selected_=selected;
     frame_=row?*row:FrameRow{};
+    frames_.clear();
+    frameTargets_.clear();
+    update();
+}
+
+void FrameTimeline::setFrames(const QStringList &tags,const QList<FrameRow> &rows,
+                              quint64 selectedId,int selectedLane) {
+    mode_=Mode::Continuous;
+    if (tags!=tags_ || rows.size()!=frames_.size()) frameFirst_=0;
+    tags_=tags;
+    frames_=rows;
+    selectedId_=selectedId;
+    selected_=selectedLane;
+    frameTargets_.clear();
     update();
 }
 
 void FrameTimeline::paintEvent(QPaintEvent *) {
     QPainter p(this);
+    if (mode_==Mode::Continuous) {
+        paintContinuous(p);
+        return;
+    }
     const auto pal=palette();
     const bool dark=pal.base().color().lightness()<128;
     const auto muted=pal.placeholderText().color(),grid=pal.mid().color();
@@ -184,8 +203,130 @@ void FrameTimeline::paintEvent(QPaintEvent *) {
     }
 }
 
+void FrameTimeline::paintContinuous(QPainter &p) {
+    const auto pal=palette();
+    const bool dark=pal.base().color().lightness()<128;
+    const auto muted=pal.placeholderText().color(),grid=pal.mid().color();
+    const auto ink=[&](int i) {
+        const auto c=FastHistory::color(i);
+        return dark?c:c.darker(175);
+    };
+    p.fillRect(rect(),pal.base());
+    p.setPen(grid);
+    p.drawRect(rect().adjusted(0,0,-1,-1));
+    frameTargets_.clear();
+    frameVisible_=0;
+    const int n=int(tags_.size());
+    if (n<2 || frames_.isEmpty()) {
+        p.setPen(muted);
+        p.drawText(rect(),Qt::AlignCenter,"等待连续帧");
+        return;
+    }
+    quint64 low=0,high=0;
+    bool have=false;
+    for (const auto &row:frames_) for (const auto &lane:row.hits)
+        for (const auto &hit:lane) if (hit.ns) {
+            if (!have) low=high=hit.ns;
+            else {low=std::min(low,hit.ns);high=std::max(high,hit.ns);}
+            have=true;
+        }
+    if (!have) {
+        p.setPen(muted);
+        p.drawText(rect(),Qt::AlignCenter,"等待有效设备时间");
+        return;
+    }
+    const auto span=high-low;
+    const auto fm=p.fontMetrics();
+    const int left=std::max(92,fm.horizontalAdvance("000000000")+18);
+    const int top=fm.height()+12,bottom=height()-fm.height()-5,right=width()-18;
+    const int rowHeight=std::max(16,fm.height()+6);
+    if (bottom<=top || right<=left) return;
+    frameVisible_=std::clamp((bottom-top)/rowHeight,1,int(frames_.size()));
+    frameFirst_=std::clamp(frameFirst_,0,int(frames_.size())-frameVisible_);
+    if (selectedId_) {
+        for (int i=0;i<frames_.size();++i) if (frames_.at(i).id==selectedId_) {
+            if (i<frameFirst_ || i>=frameFirst_+frameVisible_)
+                frameFirst_=std::clamp(i-frameVisible_/2,0,int(frames_.size())-frameVisible_);
+            break;
+        }
+    }
+    const auto at=[&](quint64 ns) {
+        return left+(span?double(ns-low)*(right-left)/double(span):0.0);
+    };
+    const auto relative=[&](quint64 ns){return ns<low?"−"+us(low-ns):us(ns-low);};
+    p.setPen(muted);
+    p.drawText(QRectF(0,0,left-5,top),Qt::AlignCenter,"业务帧");
+    p.drawText(QRectF(0,bottom,left-5,height()-bottom),Qt::AlignCenter,
+               frameVisible_==frames_.size()?"μs":
+               QString("%1–%2/%3").arg(frameFirst_+1).arg(frameFirst_+frameVisible_).arg(frames_.size()));
+    p.setPen(grid);
+    p.drawLine(left,top,left,bottom);
+    p.drawLine(left,top,right,top);
+    p.drawLine(left,bottom,right,bottom);
+    const int labelWidth=std::max(64,fm.horizontalAdvance(relative(high))+18);
+    const int ticks=span?std::min<int>(8,std::max(1,(right-left)/labelWidth)):1;
+    for (int j=0;j<=ticks;++j) {
+        const auto value=low+(span/ticks)*j+(span%ticks)*j/ticks;
+        const int x=qRound(at(value));
+        p.setPen(tint(grid,165));
+        p.drawLine(x,top,x,bottom+3);
+        const auto text=relative(value);
+        const int w=fm.horizontalAdvance(text)+4;
+        p.setPen(muted);
+        p.drawText(QRectF(std::clamp(x-w/2,left-2,right-w),bottom+3,w,fm.height()),
+                   Qt::AlignCenter,text);
+    }
+    p.setRenderHint(QPainter::Antialiasing);
+    for (int k=0;k<frameVisible_;++k) {
+        const int index=frameFirst_+k;
+        const auto &row=frames_.at(index);
+        const double y=top+k*rowHeight;
+        const QRectF whole(1,y,width()-2,rowHeight);
+        const bool active=row.id==selectedId_;
+        frameTargets_.append({whole,{row.id,0}});
+        if (active) {
+            p.fillRect(whole,tint(pal.highlight().color(),45));
+            p.fillRect(QRectF(1,y,3,rowHeight),pal.highlight().color());
+        }
+        const QString name=row.key+(row.qualifier.isEmpty()?QString{}:" / "+row.qualifier);
+        p.setPen(active?pal.highlightedText().color():pal.text().color());
+        p.drawText(QRectF(4,y,left-8,rowHeight),Qt::AlignVCenter|Qt::AlignLeft,name);
+        if (row.missing() || row.ambiguous() || row.reversed()) {
+            p.setPen(QColor("#d99545"));
+            p.drawText(QRectF(4,y,left-8,rowHeight),Qt::AlignVCenter|Qt::AlignRight,
+                       row.ambiguous()?"歧义":row.reversed()?"逆序":"缺测");
+        }
+        for (int stage=1;stage<n;++stage) {
+            const auto duration=row.duration(stage-1,stage);
+            if (!duration) continue;
+            const auto &a=row.hits[stage-1].front(),&b=row.hits[stage].front();
+            const double x1=at(a.ns),x2=at(b.ns);
+            const double bar=std::max(4.0,std::min(14.0,rowHeight-5.0));
+            const double ybar=y+(rowHeight-bar)/2;
+            const auto color=ink(stage);
+            p.setPen(QPen(color,(active&&selected_==stage)?2.0:1.0));
+            p.setBrush(tint(color,active&&selected_==stage?170:105));
+            if (x2-x1<1) p.drawLine(QPointF(x1,ybar),QPointF(x1,ybar+bar));
+            else p.drawRect(QRectF(x1,ybar,x2-x1,bar));
+            frameTargets_.append({QRectF(std::min(x1,x2)-4,y,
+                                         std::max(8.0,std::abs(x2-x1)+8),rowHeight),
+                                  {row.id,stage}});
+        }
+        if (index+1<frames_.size()) {
+            p.setPen(tint(grid,130));
+            p.drawLine(left,y+rowHeight,right,y+rowHeight);
+        }
+    }
+}
+
 void FrameTimeline::mousePressEvent(QMouseEvent *e) {
-    if (e->button()==Qt::LeftButton && picked) {
+    if (e->button()==Qt::LeftButton && mode_==Mode::Continuous && framePicked) {
+        for (auto it=frameTargets_.crbegin();it!=frameTargets_.crend();++it)
+            if (it->first.contains(e->position())) {
+                framePicked(it->second.first,it->second.second);
+                return;
+            }
+    } else if (e->button()==Qt::LeftButton && picked) {
         for (const auto &target:std::as_const(targets_)) if (target.first.contains(e->position())) {
             picked(target.second);
             return;
@@ -195,6 +336,15 @@ void FrameTimeline::mousePressEvent(QMouseEvent *e) {
 }
 
 void FrameTimeline::wheelEvent(QWheelEvent *e) {
+    if (mode_==Mode::Continuous) {
+        if (!frameVisible_ || frameVisible_>=frames_.size() || !e->angleDelta().y())
+            return e->ignore();
+        frameFirst_=std::clamp(frameFirst_+(e->angleDelta().y()>0?-1:1),0,
+                               int(frames_.size())-frameVisible_);
+        update();
+        e->accept();
+        return;
+    }
     if (!visible_ || visible_>=tags_.size()-1 || !e->angleDelta().y()) return e->ignore();
     first_=std::clamp(first_+(e->angleDelta().y()>0?-1:1),1,int(tags_.size())-visible_);
     update();

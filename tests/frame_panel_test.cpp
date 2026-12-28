@@ -66,12 +66,17 @@ int main(int argc,char **argv) {
     };
     auto *stages=panel.findChild<QTreeWidget*>("frameStages");
     auto *total=panel.findChild<QLabel*>("frameTotal");
-    CHECK(stages && total);
+    auto *timelineMode=panel.findChild<QPushButton*>("frameTimelineMode");
+    CHECK(stages && total && timelineMode);
     CHECK(send("D",133001) && send("B",32001) && send("A",1));
     CHECK(panel.locate("B",1) && selected==1 && tag=="B");
     CHECK(total->property("ns").toULongLong()==133000);
     CHECK(stages->topLevelItem(2)->text(5)=="缺测");
     CHECK(send("C",118001) && panel.locate("C",1));
+    timelineMode->click();
+    CHECK(timelineMode->isChecked() && timelineMode->text()=="单帧阶段图");
+    timelineMode->click();
+    CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");
     CHECK(stages->topLevelItem(2)->data(4,Qt::UserRole).toULongLong()==86000);
     CHECK(send("C",118001));
     panel.refresh(true);

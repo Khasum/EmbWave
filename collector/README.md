@@ -1,6 +1,6 @@
-# embwave-collector · M11.5
+# embwave-collector · M12.1
 
-**M11.5 采集扰动评估。** 桌面端与采集器均为 0.7.1。在仓库根目录启用 `EMBWAVE_TEST_HW_BREAKPOINTS=ON` 并开启测试，额外构建单线程定时样例 `point-impact` 和双线程 TCP 回环样例 `point-tcp`。这两个程序仅用于测试，不随上位机部署。详见[实测数据和复现命令](../docs/m115-point-impact.md)。
+**M12.1 连续时间线配套采集器。** 桌面端与采集器均为 0.8.0。在仓库根目录启用 `EMBWAVE_TEST_HW_BREAKPOINTS=ON` 并开启测试，额外构建单线程定时样例 `point-impact` 和双线程 TCP 回环样例 `point-tcp`。这两个程序仅用于测试，不随上位机部署。详见[实测数据和复现命令](../docs/m115-point-impact.md)。
 
 **M11.4 帧关联。** 上位机用已有的命中时间、点编号和所选变量进行同帧分析。关联操作在 PC 上完成，无需新增协议或设备端轮询。三线程样例为 `point-frames`。详见[使用步骤](../docs/user-guide.md#46-按帧号查看跨线程阶段耗时)和[双平台实测](../docs/m114-frame-correlation.md)。
 
@@ -63,10 +63,10 @@ build-linux/collector/embwave-collector --count 10 | python3 tools/preview.py --
 **Windows 远程预览** 需要本机 Python 和 OpenSSH。指定已编译的 Linux 目标文件，首次连接请核对 SSH 主机指纹。可用 `--known-hosts FILE` 限定已核对的密钥文件并拒绝未知密钥。临时目录在设备 `/tmp` 下，需要可写、允许执行。命令默认采 10 帧，远程预览的 `--count` 范围为 1～3600。脚本在设备端使用 shell 临时文件，结束时尝试清理，中断后应检查是否有本会话残留。
 
 ```powershell
-python tools/preview.py --target user@device --binary dist/EmbWave-0.7.1-M11.5-Windows-x64/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
+python tools/preview.py --target user@device --binary build/collectors/linux-arm64/embwave-collector --interface eth0 --mbit --process adc --count 20 --interval-ms 500
 ```
 
-将 `user@device` 换为目标。x86_64 可改用 `dist/EmbWave-0.7.1-M11.5-Windows-x64/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
+将 `user@device` 换为目标。x86_64 可改用 `build/collectors/linux-x86_64/embwave-collector`。也可以将 `--binary` 指向自己构建并复制到 PC 的 ELF 文件。预览按 PID 或内核短进程名子串筛选，最多列出 5 条。筛选在 PC 完成，设备仍上报完整快照。系统可能把采集器短名称显示为 `embwave-collect`。默认网速单位为 MB/s，`--mbit` 切换到 Mbit/s。
 
 ## M5 按需读取可执行文件路径
 
