@@ -128,6 +128,10 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/spool_protocol.py"
             $<TARGET_FILE:embwave-collector>)
         set_tests_properties(collector_spool_protocol PROPERTIES TIMEOUT 20)
+        add_test(NAME collector_spool_protocol_restart COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/spool_restart_protocol.py"
+            $<TARGET_FILE:embwave-collector>)
+        set_tests_properties(collector_spool_protocol_restart PROPERTIES TIMEOUT 20)
         if(EMBWAVE_TEST_HW_BREAKPOINTS)
             add_test(NAME collector_spool_protocol_live COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/spool_protocol_live.py"
