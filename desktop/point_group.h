@@ -1,6 +1,7 @@
 #pragma once
 
 #include "point_history.h"
+#include "frame_history.h"
 #include "source_view.h"
 #include <QElapsedTimer>
 #include <QMap>
@@ -44,6 +45,7 @@ public:
     static constexpr int limit=16;
     std::map<QString,PointTrack> tracks;
     QMap<int,SlotReading> budget;
+    FrameHistory frames;
     QString nextTag() const;
     PointTrack *find(const QString &tag);
     int running() const;
@@ -52,7 +54,7 @@ public:
     QByteArray command(const QString &build) const;
     // Do not clear the last recording on partial acknowledgements.
     bool acknowledge(const QJsonObject &obj);
-    bool begin(int count);
+    bool begin(int count,const QList<FrameLane> &lanes={});
     bool ingest(const QJsonObject &obj);
     void interrupt(const QString &reason);
 };

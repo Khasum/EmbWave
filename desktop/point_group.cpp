@@ -102,16 +102,22 @@ bool PointGroup::acknowledge(const QJsonObject &obj) {
     return true;
 }
 
-bool PointGroup::begin(int count) {
+bool PointGroup::begin(int count,const QList<FrameLane> &lanes) {
     if (count<=0 || pending.size()!=count || running()) return false;
     for (const auto &[tag,t]:tracks) if (t.enabled!=pending.contains(tag)) return false;
+    for (const auto &lane:lanes) {
+        const auto *t=find(lane.tag);
+        if (!t || !t->enabled || lane.key>=t->chosen.size() || lane.qualifier>=t->chosen.size()) return false;
+    }
+    if (!frames.reset(lanes)) return false;
     for (auto &[tag,t]:tracks) if (t.enabled) t.begin(pending.value(tag));
     pending.clear();
     return true;
 }
 
 bool PointGroup::ingest(const QJsonObject &obj) {
-    auto *t=find(obj["tag"].toString());
+    const auto tag=obj["tag"].toString();
+    auto *t=find(tag);
     if (!t || !t->running) return false;
     const auto type=obj["type"].toString();
     if (type=="failed") {
@@ -120,7 +126,16 @@ bool PointGroup::ingest(const QJsonObject &obj) {
         const bool final=type=="done";
         const auto before=t->history.received();
         if ((!final && type!="events") || !t->history.append(obj,final)) return false;
-        if (t->history.received()!=before) t->sinceRows.start();
+        if (const auto added=t->history.received()-before;added) {
+            t->sinceRows.start();
+            // Append only new rows from a fully validated batch, even while
+            // this point's presentation is paused. The raw ring may be full.
+            if (!frames.lanes().empty()) {
+                const auto &rows=t->history.events();
+                for (auto it=rows.end()-std::ptrdiff_t(added);it!=rows.end();++it)
+                    frames.append(tag,*it);
+            }
+        }
         if (!final) return true;
     }
     t->running=t->stopping=false;

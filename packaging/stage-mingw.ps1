@@ -93,7 +93,7 @@ while ($pending.Count -gt 0) {
 Set-Content -LiteralPath (Join-Path $dest 'qt.conf') -Value "[Paths]$([Environment]::NewLine)Plugins=." -Encoding ascii
 
 & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Stage $dest -BuildDir $BuildDir
-foreach ($name in 'LICENSE', 'docs/user-guide.md', 'docs/compatibility.md', 'examples/watch_signals.cpp', 'examples/point_pipeline.cpp', 'examples/point_locals.cpp', 'examples/point_multi.cpp') {
+foreach ($name in 'LICENSE', 'docs/user-guide.md', 'docs/compatibility.md', 'examples/watch_signals.cpp', 'examples/point_pipeline.cpp', 'examples/point_locals.cpp', 'examples/point_multi.cpp', 'examples/point_frames.cpp') {
     $file = Join-Path $dest $name
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $file

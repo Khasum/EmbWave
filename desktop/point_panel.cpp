@@ -1,5 +1,6 @@
 #include "point_panel.h"
 #include "point_group.h"
+#include "frame_panel.h"
 #include <QTreeWidget>
 #include <QSignalBlocker>
 #include <QSet>
@@ -244,6 +245,12 @@ struct PointPanel::Impl : QObject {
     EventTable *model=new EventTable(table);
     IntervalPlot *plot=id(new IntervalPlot,"pointPlot");
     PointGroup group;
+    FramePanel *frames=new FramePanel(group);
+    QPushButton *frameConfigure=id(new QPushButton("帧关联…"),"frameConfigure");
+    QPushButton *frameLocate=id(new QPushButton("定位帧"),"frameLocate");
+    QList<FrameLane> pendingLanes;
+    bool missingFrame=false;
+    QString linkedPoint;
     PointTrack empty;
     QString selected,build,identity;
     QStringList pendingQueries;
@@ -274,6 +281,8 @@ struct PointPanel::Impl : QObject {
         title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         title->setStyleSheet("font-size:15px;font-weight:600;");
         header->addWidget(title,1);
+        header->addWidget(frameConfigure);
+        frameConfigure->setToolTip("勾选各点 Watch 的整数变量后，指定业务键和阶段顺序。");
         header->addWidget(duplicate);
         header->addWidget(remove);
         duplicate->setToolTip("复制该指令、变量和抽样规则，另选一个线程。也可点击其他源码行添加新点。");
@@ -348,6 +357,7 @@ struct PointPanel::Impl : QObject {
             span->addItem(ms>=1000?QString("%1 s").arg(ms/1000):QString("%1 ms").arg(ms),ms);
         span->setCurrentIndex(2);
         bar->addWidget(span);
+        bar->addWidget(frameLocate);
         bar->addWidget(pause);
         pause->setCheckable(true);
         events->addLayout(bar);
@@ -394,6 +404,24 @@ struct PointPanel::Impl : QObject {
         events->addWidget(split,1);
         right->addTab(settings,"采集点");
         bottom->addTab(output,"单点事件");
+        bottom->addTab(frames,"帧关联");
+        frames->selected=[this](const QString &tag,quint64 ordinal){showFrame(tag,ordinal);};
+        frames->resumed=[this]{releaseFrame();};
+        connect(frameConfigure,&QPushButton::clicked,this,[this]{
+            if (phase==Ready && frames->configure()) {
+                edited();
+                message(frames->configured()?frames->description():"下轮不进行帧关联。");
+            }
+        });
+        connect(frameLocate,&QPushButton::clicked,this,[this]{
+            const auto ordinal=scope->property("ordinal").toULongLong();
+            if (frames->locate(selected,ordinal)) bottom->setCurrentWidget(frames);
+            else message("此事件缺少有效业务键或已滚出帧历史。");
+        });
+        connect(bottom,&QTabWidget::currentChanged,this,[this](int){
+            if (bottom->currentWidget()==frames) frames->revisit();
+            else if (missingFrame) releaseFrame();
+        });
         for(auto *tab:{right,bottom}) {
             tab->setDocumentMode(true);
             tab->setStyleSheet("QTabWidget::pane{border:none;} QTabBar::tab{background:palette(window);"
@@ -450,6 +478,7 @@ struct PointPanel::Impl : QObject {
         scope->selectTime=[this](qint64 t,int i){selectTime(t,i);};
         connect(pause,&QPushButton::toggled,this,[this](bool hold){
             auto &t=currentTrack();
+            if (!hold) {missingFrame=false;linkedPoint.clear();}
             if (hold) t.frozen=t.history;
             else {
                 t.frozen.reset();
@@ -569,6 +598,12 @@ struct PointPanel::Impl : QObject {
         const auto &t=currentTrack();
         const bool multi=group.tracks.size()>1;
         const bool valid=connected && group.validate(false).isEmpty();
+        frameConfigure->setVisible(multi);
+        frameConfigure->setEnabled(connected);
+        frameConfigure->setText(frames->configured()?"帧关联 ✓":"帧关联…");
+        const bool linked=!group.frames.lanes().isEmpty();
+        bottom->setTabVisible(bottom->indexOf(frames),linked);
+        frameLocate->setVisible(linked);
         watch->setEditable(connected);
         threads->setEnabled(connected);
         refresh->setEnabled(!selected.isEmpty() && !build.isEmpty() && (connected || phase==Closed));
@@ -592,7 +627,9 @@ struct PointPanel::Impl : QObject {
         updateList();
     }
     void edited() {
-        const auto issue=group.validate(false);
+        auto issue=group.validate(false);
+        QList<FrameLane> lanes;
+        if (issue.isEmpty()) issue=frames->resolve(lanes);
         message(issue.isEmpty()?QString("已选 %1 个点   ·   %2 个线程，可检测槽位或开始采集。")
             .arg(enabledCount()).arg(group.demand().size()):issue);
         controls();
@@ -655,8 +692,54 @@ struct PointPanel::Impl : QObject {
         if (eventAt(markers[current]))
             table->selectRow(int(displayed().events().back().ordinal-markers[current]));
     }
+    void dropFrames() {
+        group.frames.reset();
+        frames->reset();
+        pendingLanes.clear();
+        linkedPoint.clear();
+        missingFrame=false;
+    }
+    void releaseFrame() {
+        if (linkedPoint.isEmpty()) return;
+        auto *track=group.find(linkedPoint);
+        linkedPoint.clear();
+        missingFrame=false;
+        if (!track) return;
+        track->frozen.reset();
+        track->markers[0]=track->markers[1]=0;
+        if (track==&currentTrack()) {
+            clearMarkers();
+            pause->setChecked(false);
+            draw();
+            message(group.running()?"正在采集，已恢复实时显示。":"已回到该点的最新记录。");
+        }
+    }
+    void showFrame(const QString &tag,quint64 ordinal) {
+        auto *t=group.find(tag);
+        if (!t) return;
+        if (tag!=linkedPoint) releaseFrame();
+        if (t->frozen && (!ordinal || t->frozen->events().empty() ||
+            ordinal<t->frozen->events().front().ordinal || ordinal>t->frozen->events().back().ordinal))
+            t->frozen.reset();
+        missingFrame=!ordinal;
+        linkedPoint=tag;
+        selected=tag;
+        right->setCurrentIndex(1);
+        t->markers[0]=t->markers[1]=0;
+        bindView();
+        syncMarks();
+        source->revealPoint(t->source);
+        if (ordinal && eventAt(ordinal)) {
+            selectMarker(ordinal,0);
+            message(QString("帧关联   ·   %1    历史快照 #%2    ·    %3 ns")
+                        .arg(tag).arg(ordinal).arg(eventAt(ordinal)->ns));
+        } else {
+            message("该点缺测或存在多个候选，未选择历史快照。");
+        }
+    }
     void focus(const QString &key,bool navigate) {
         if (!group.find(key)) return;
+        if (!linkedPoint.isEmpty() && key!=linkedPoint) releaseFrame();
         if (key!=selected) {
             selected=key;
             bindView();
@@ -670,6 +753,7 @@ struct PointPanel::Impl : QObject {
     void reset() {
         retire();
         group={};
+        dropFrames();
         selected.clear();
         pendingQueries.clear();
         {const QSignalBlocker guard(threads);threads->clear();}
@@ -679,6 +763,8 @@ struct PointPanel::Impl : QObject {
     void removePoint() {
         if (busy() || selected.isEmpty()) return;
         if (group.tracks.size()==1) return reset();
+        releaseFrame();
+        dropFrames();
         group.tracks.erase(selected);
         selected=group.tracks.begin()->first;
         group.budget.clear();
@@ -704,6 +790,7 @@ struct PointPanel::Impl : QObject {
     }
     void select(const SourcePoint &p) {
         if (busy() || phase==Measuring) return;
+        releaseFrame();
         for (auto *tab:{right,bottom}) {
             tab->setCurrentIndex(1);
             if (auto *dock=qobject_cast<QDockWidget*>(tab->parentWidget())) {
@@ -756,6 +843,7 @@ struct PointPanel::Impl : QObject {
     void confirm() {
         if (phase!=Ready || !channel || !group.validate(false).isEmpty()) return;
         if (const auto why=invalidSource();!why.isEmpty()) return message(why);
+        if (const auto why=frames->resolve(pendingLanes);!why.isEmpty()) return message(why);
         const auto expected=channel;
         const auto plan=group.command(build);
         QStringList details;
@@ -778,6 +866,7 @@ struct PointPanel::Impl : QObject {
             line+="\n请展开详细信息核对每个位置、线程和字段。";
             dialog.setDetailedText(details.join("\n\n"));
         }
+        if (frames->configured()) line+="\n\n"+frames->description();
         dialog.setText(line+"\n\n先检测每个线程的执行槽位，再依次启用整组。每点占用所属线程 1 个槽位。"
                        "\n在指令执行前触发，每次命中均有额外开销。只传回事件和勾选的变量值。"
                        "\n成功启动会清空所选点的旧记录，挂载失败会释放本组断点。");
@@ -863,6 +952,7 @@ struct PointPanel::Impl : QObject {
         const bool pending=busy();
         retire();
         group.interrupt(reason);
+        frames->refresh(true);
         pendingQueries.clear();
         group.budget.clear();
         status(Closed,reason.left(200)+(pending?"  ·  采集中断，未收到完整终态":""));
@@ -959,12 +1049,16 @@ struct PointPanel::Impl : QObject {
             return;
         }
         if (type=="started" && phase==Arming) {
-            if (!group.begin(obj["count"].toInt())) return failed("采集点未全部就绪，已停止采集。");
+            if (!group.begin(obj["count"].toInt(),pendingLanes)) return failed("采集点未全部就绪，已停止采集。");
+            linkedPoint.clear();
+            missingFrame=false;
+            frames->started();
             const bool switched=!currentTrack().enabled;
             if (switched)
                 for (const auto &[tag,t]:group.tracks) if (t.running) {selected=tag;break;}
             status(Active,QString("● 正在采集   ·   %1 个点   ·   %2 个线程").arg(group.running()).arg(group.demand().size()));
             bindView();
+            if (!group.frames.lanes().empty()) bottom->setCurrentWidget(frames);
             if (switched) source->revealPoint(currentTrack().source);
             if (queuedStop) disarm();
             return;
@@ -982,6 +1076,7 @@ struct PointPanel::Impl : QObject {
                 status(Ready,errors?QString("已结束，%1 个点中断，详情见各点状态。").arg(errors):
                     QString("断点已卸载   ·   本轮命中 %1   ·   实收 %2   ·   缺失 %3")
                     .arg(hits).arg(received).arg(missing));
+                frames->refresh(true);
                 return draw();
             }
             const auto tag=obj["tag"].toString();
@@ -1034,6 +1129,15 @@ struct PointPanel::Impl : QObject {
     }
 
     void plotSnapshot() {
+        if (missingFrame) {
+            watch->clearValues();
+            cursor->setProperty("ordinal",0);
+            scope->setProperty("ordinal",0);
+            cursor->setText("本帧无唯一命中");
+            scope->setData({},span->currentData().toInt());
+            drawnLast=0;
+            return;
+        }
         const auto &rows=displayed().events();
         const auto *focus=eventAt(markers[current]);
         const auto *a=eventAt(markers[0]),*b=eventAt(markers[1]);
@@ -1144,15 +1248,15 @@ struct PointPanel::Impl : QObject {
     }
     void drain() {
         if(!channel) return;
-        QList<QByteArray> frames;
+        QList<QByteArray> incoming;
         QString result;
         {
             QMutexLocker lock(&channel->mutex);
-            frames.swap(channel->frames);
+            incoming.swap(channel->frames);
             channel->bytes=0;
             result=channel->result;
         }
-        for(const auto &f:frames) {
+        for(const auto &f:incoming) {
             accept(f);
             if(!channel) return;
         }
@@ -1162,11 +1266,13 @@ struct PointPanel::Impl : QObject {
         if (phase==Active) for (const auto &[tag,t]:group.tracks)
             if (t.stopping && t.stopRequest.elapsed()>25000)
                 return failed("未收到采集点 "+tag+" 的卸载回执，已关闭观察通道");
+        const bool changed=dirty;
         if (dirty) {
             controls();
             if (currentTrack().frozen) dirty=false;
             else if (output->isVisible() || watch->isVisible() || !busy()) draw();
         }
+        frames->refresh(false,changed);
     }
 };
 
