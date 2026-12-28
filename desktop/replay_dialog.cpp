@@ -1,13 +1,16 @@
 #include "replay_dialog.h"
 #include "replay_decoder.h"
 #include "replay_source.h"
+#include "watch_chart.h"
 
+#include <algorithm>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -23,6 +26,11 @@ struct ReplayDialog::Impl : QObject {
     QLabel *metadata=new QLabel;
     QTableWidget *table=new QTableWidget;
     QPlainTextEdit *details=new QPlainTextEdit;
+    QTabWidget *analysisTabs=new QTabWidget;
+    WatchChart *watchChart=new WatchChart;
+    QLabel *watchSummary=new QLabel;
+    QTableWidget *pointTable=new QTableWidget;
+    QLabel *pointSummary=new QLabel;
     QLineEdit *time=new QLineEdit;
     QPushButton *previous=new QPushButton("上一条");
     QPushButton *next=new QPushButton("下一条");
@@ -43,7 +51,28 @@ struct ReplayDialog::Impl : QObject {
         splitter->addWidget(table);
         details->setReadOnly(true);
         details->setPlaceholderText("选择一个记录块查看解码详情");
-        splitter->addWidget(details);
+        analysisTabs->addTab(details,"详情");
+        auto *watchPage=new QWidget;
+        auto *watchLayout=new QVBoxLayout(watchPage);
+        watchSummary->setWordWrap(true);
+        watchChart->setObjectName("replayWatchChart");
+        watchLayout->addWidget(watchSummary);
+        watchChart->setMinimumHeight(220);
+        watchLayout->addWidget(watchChart,1);
+        analysisTabs->addTab(watchPage,"Watch 波形");
+        auto *pointPage=new QWidget;
+        auto *pointLayout=new QVBoxLayout(pointPage);
+        pointSummary->setWordWrap(true);
+        pointTable->setObjectName("replayPointTable");
+        pointLayout->addWidget(pointSummary);
+        pointTable->setColumnCount(6);
+        pointTable->setHorizontalHeaderLabels({"采集点","序号","设备时间 / ns","间隔 / ns","CPU","变量值"});
+        pointTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+        pointTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        pointTable->setAlternatingRowColors(true);
+        pointLayout->addWidget(pointTable,1);
+        analysisTabs->addTab(pointPage,"采集点事件");
+        splitter->addWidget(analysisTabs);
         splitter->setStretchFactor(0,4);
         splitter->setStretchFactor(1,1);
         outer->addWidget(splitter,1);
@@ -107,6 +136,7 @@ struct ReplayDialog::Impl : QObject {
             .arg(decoded.configs).arg(decoded.gaps).arg(decoded.invalid);
         if (source.size()>20000) status->setText("仅显示前 20,000 个记录块。"+decodeSummary);
         else status->setText(source.statusText()+"\n"+decodeSummary);
+        refreshOfflinePanels(source.size()>0 ? source.entries().first().deviceNs : 0);
         previous->setEnabled(false);
         next->setEnabled(source.size()>0);
         if (source.size()>0) {
@@ -158,6 +188,56 @@ struct ReplayDialog::Impl : QObject {
                 .arg(decoder.stats().pointEvents).arg(decoder.stats().configs).arg(decoder.stats().gaps)
                 .arg(decoder.stats().invalid);
         details->setPlainText(text);
+        refreshOfflinePanels(entry->deviceNs);
+    }
+
+    void refreshOfflinePanels(quint64 currentNs) {
+        const auto &history=decoder.fast();
+        const qint64 endUs=currentNs ? qint64(currentNs/1000) : history.lastUs();
+        const auto traces=history.traces(endUs,10000,800);
+        watchChart->setData(traces,10000);
+        watchChart->setViewport(endUs);
+        watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 变量 %4")
+            .arg(history.samples()).arg(history.rate(),0,'f',2).arg(history.missed())
+            .arg(history.variables().isEmpty()?QString("—"):[&] {
+                QStringList names;
+                for (const auto &variable:history.variables()) names.append(variable.name);
+                return names.join("、");
+            }()));
+
+        pointTable->setRowCount(0);
+        QStringList tags=decoder.pointHistories().keys();
+        std::sort(tags.begin(),tags.end());
+        int rows=0;
+        constexpr int maxRows=20000;
+        for (const auto &tag:tags) {
+            const auto historyIt=decoder.pointHistories().constFind(tag);
+            if (historyIt==decoder.pointHistories().cend()) continue;
+            const auto &events=historyIt.value().events();
+            for (const auto &event:events) {
+                if (currentNs && event.ns>currentNs) continue;
+                if (rows>=maxRows) break;
+                pointTable->insertRow(rows);
+                pointTable->setItem(rows,0,new QTableWidgetItem(tag));
+                pointTable->setItem(rows,1,new QTableWidgetItem(QString::number(event.ordinal)));
+                pointTable->setItem(rows,2,new QTableWidgetItem(QString::number(event.ns)));
+                pointTable->setItem(rows,3,new QTableWidgetItem(QString::number(event.delta)));
+                pointTable->setItem(rows,4,new QTableWidgetItem(QString::number(event.cpu)));
+                QStringList values;
+                for (const auto &value:event.values)
+                    values.append(value.isNull()?QString("<缺测>"):value);
+                pointTable->setItem(rows,5,new QTableWidgetItem(values.isEmpty()?QString("—"):values.join(" | ")));
+                ++rows;
+            }
+            if (rows>=maxRows) break;
+        }
+        int total=0;
+        for (const auto &tag:tags) {
+            const auto historyIt=decoder.pointHistories().constFind(tag);
+            if (historyIt!=decoder.pointHistories().cend()) total+=int(historyIt.value().events().size());
+        }
+        pointSummary->setText(QString("文件内采集点事件 · 当前可见 %1 · 总事件 %2 · 保留上限 %3 · 缺测字段保持为空，不填零")
+            .arg(rows).arg(total).arg(maxRows));
     }
 };
 
