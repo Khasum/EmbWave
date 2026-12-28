@@ -15,14 +15,15 @@ public:
     void open(Session *device,const Process &target);
     void closeSession();
     void emitRecordingConfig();
+    void stopConditional(const QString &reason=QStringLiteral("录制停止"));
     // Called on the GUI thread for each validated EWF1 batch after it is
     // ingested into FastHistory. Recording consumers should enqueue quickly.
     std::function<void(Session*,const QByteArray&,quint64)> rawFastBlock;
     // PointPanel uses the same recording owner as the Watch page.
     std::function<void(Session*,const QByteArray&,quint64)> rawPointEvent;
-    std::function<bool(const ConditionalPointRule&,QString&)> conditionalStart;
-    std::function<bool(const QByteArray&,QString&)> conditionalIngest;
-    std::function<bool(const QString&,QString&)> conditionalStop;
+    std::function<bool(Session*,const ConditionalPointRule&,QString&)> conditionalStart;
+    std::function<bool(Session*,const QByteArray&,QString&)> conditionalIngest;
+    std::function<bool(Session*,const QString&,QString&)> conditionalStop;
     // Low-rate catalog, capability and FAST-plan records for replay setup.
     std::function<void(Session*,const QByteArray&)> rawConfig;
 private:

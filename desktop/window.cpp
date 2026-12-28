@@ -454,7 +454,11 @@ struct Window::Impl : QObject {
         },Qt::QueuedConnection);
     }
 
-    bool startConditional(const ConditionalPointRule &rule,QString &error) {
+    bool startConditional(Session *session,const ConditionalPointRule &rule,QString &error) {
+        if (!session || recordingSession.load(std::memory_order_acquire)!=session) {
+            error="条件采集点不属于当前录制设备";
+            return false;
+        }
         if (!recording.active()) {
             error="请先开始全量录制";
             return false;
@@ -462,7 +466,11 @@ struct Window::Impl : QObject {
         return conditionalRecorder.start(recording,rule,error);
     }
 
-    bool ingestConditional(const QByteArray &payload,QString &error) {
+    bool ingestConditional(Session *session,const QByteArray &payload,QString &error) {
+        if (!session || recordingSession.load(std::memory_order_acquire)!=session) {
+            error="条件事件来源不是当前录制设备";
+            return false;
+        }
         if (!conditionalRecorder.active()) {
             error="条件录制尚未启动";
             return false;
@@ -470,8 +478,15 @@ struct Window::Impl : QObject {
         return conditionalRecorder.ingest(payload,error);
     }
 
-    bool stopConditional(const QString &reason,QString &error) {
+    bool stopConditional(Session *session,const QString &reason,QString &error) {
         if (!conditionalRecorder.active()) return true;
+        if (session && recordingSession.load(std::memory_order_acquire)!=session) {
+            if (reason=="用户停止") {
+                error="条件录制来源已切换";
+                return false;
+            }
+            return conditionalRecorder.interrupt("条件录制来源已切换",error);
+        }
         if (reason=="用户停止") return conditionalRecorder.stop(error);
         return conditionalRecorder.interrupt(reason,error);
     }
@@ -510,6 +525,7 @@ struct Window::Impl : QObject {
             return;
         }
         QString conditionalError;
+        if (debug) debug->stopConditional("录制停止");
         const bool conditionalOk=!conditionalRecorder.active() ||
             conditionalRecorder.stop(conditionalError);
         recordingSession.store(nullptr,std::memory_order_release);
@@ -555,14 +571,14 @@ struct Window::Impl : QObject {
             if (recordingSession.load(std::memory_order_acquire)!=session) return;
             record(RecordingKind::PointJson,payload,deviceNs);
         };
-        debug->conditionalStart=[this](const ConditionalPointRule &rule,QString &error) {
-            return startConditional(rule,error);
+        debug->conditionalStart=[this](Session *session,const ConditionalPointRule &rule,QString &error) {
+            return startConditional(session,rule,error);
         };
-        debug->conditionalIngest=[this](const QByteArray &payload,QString &error) {
-            return ingestConditional(payload,error);
+        debug->conditionalIngest=[this](Session *session,const QByteArray &payload,QString &error) {
+            return ingestConditional(session,payload,error);
         };
-        debug->conditionalStop=[this](const QString &reason,QString &error) {
-            return stopConditional(reason,error);
+        debug->conditionalStop=[this](Session *session,const QString &reason,QString &error) {
+            return stopConditional(session,reason,error);
         };
         debug->rawConfig=[this](Session *session,const QByteArray &payload) {
             if (recordingSession.load(std::memory_order_acquire)!=session) return;

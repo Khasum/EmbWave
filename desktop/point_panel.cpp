@@ -426,11 +426,7 @@ struct PointPanel::Impl : QObject {
         });
         connect(conditional,&QPushButton::clicked,this,[this] {
             if (conditionalActive) {
-                QString error;
-                const bool ok=!host->conditionalStop || host->conditionalStop("用户停止",error);
-                conditionalActive=false;
-                conditional->setText("条件录制…");
-                message(ok?"条件录制已停止":("条件录制停止失败 · "+error));
+                stopConditionalCapture("用户停止");
             } else openConditionalCapture();
         });
         connect(frameLocate,&QPushButton::clicked,this,[this]{
@@ -744,6 +740,16 @@ struct PointPanel::Impl : QObject {
         message(QString("条件录制已启动 · %1.%2 · 前窗 %3 ms · 后窗 %4 ms")
             .arg(rule.tag).arg(it->second.capture.at(rule.fieldIndex).name)
             .arg(pre->value()).arg(post->value()));
+        controls();
+    }
+    void stopConditionalCapture(const QString &reason) {
+        if (!conditionalActive) return;
+        QString error;
+        const bool ok=!host->conditionalStop || host->conditionalStop(reason,error);
+        conditionalActive=false;
+        conditional->setText("条件录制…");
+        if (reason=="用户停止")
+            message(ok?"条件录制已停止":("条件录制停止失败 · "+error));
         controls();
     }
     void edited() {
@@ -1075,12 +1081,7 @@ struct PointPanel::Impl : QObject {
         controls();
     }
     void disarm() {
-        if (conditionalActive) {
-            QString error;
-            if (host->conditionalStop) host->conditionalStop("采集点已卸载",error);
-            conditionalActive=false;
-            conditional->setText("条件录制…");
-        }
+        stopConditionalCapture("采集点已卸载");
         if (!busy() || !channel || phase==Disarming) return;
         if (phase==Validating || phase==Measuring) {
             queuedStop=true;
@@ -1092,12 +1093,7 @@ struct PointPanel::Impl : QObject {
         channel->send("DISARM");
     }
     void failed(QString reason) {
-        if (conditionalActive) {
-            QString ignored;
-            if (host->conditionalStop) host->conditionalStop("设备事件通道中断",ignored);
-            conditionalActive=false;
-            conditional->setText("条件录制…");
-        }
+        stopConditionalCapture("设备事件通道中断");
         const bool pending=busy();
         retire();
         group.interrupt(reason);
@@ -1185,13 +1181,8 @@ struct PointPanel::Impl : QObject {
         if (conditionalActive && type=="events" && host->conditionalIngest) {
             QString error;
             if (!host->conditionalIngest(frame,error)) {
-                if (host->conditionalStop) {
-                    QString ignored;
-                    host->conditionalStop("条件事件无效或写盘失败",ignored);
-                }
-                conditionalActive=false;
+                stopConditionalCapture("条件事件无效或写盘失败");
                 message("条件录制已停止 · "+(error.isEmpty()?QString("事件或写盘失败"):error));
-                controls();
             }
         }
         if (type=="idle") return;
@@ -1457,13 +1448,9 @@ void PointPanel::emitRecordingConfig() {
     if (!d->lastConfig.isEmpty() && d->host->rawConfig) d->host->rawConfig(d->lastConfig);
     if (!d->lastFrameConfig.isEmpty() && d->host->rawConfig) d->host->rawConfig(d->lastFrameConfig);
 }
+void PointPanel::stopConditional(const QString &reason) { d->stopConditionalCapture(reason); }
 void PointPanel::setTarget(QString id,QString name) {
-    if (d->conditionalActive) {
-        QString ignored;
-        if (d->host->conditionalStop) d->host->conditionalStop("目标进程已切换",ignored);
-        d->conditionalActive=false;
-        d->conditional->setText("条件录制…");
-    }
+    d->stopConditionalCapture("目标进程已切换");
     d->build=std::move(id);
     d->identity=std::move(name);
     d->reset();

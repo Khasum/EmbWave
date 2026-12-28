@@ -199,13 +199,13 @@ struct DebugPage::Impl : QObject {
             if (page->rawPointEvent) page->rawPointEvent(owner,payload,deviceNs);
         };
         point->conditionalStart=[this](const ConditionalPointRule &rule,QString &error) {
-            return page->conditionalStart && page->conditionalStart(rule,error);
+            return page->conditionalStart && page->conditionalStart(owner,rule,error);
         };
         point->conditionalIngest=[this](const QByteArray &payload,QString &error) {
-            return page->conditionalIngest && page->conditionalIngest(payload,error);
+            return page->conditionalIngest && page->conditionalIngest(owner,payload,error);
         };
         point->conditionalStop=[this](const QString &reason,QString &error) {
-            return page->conditionalStop && page->conditionalStop(reason,error);
+            return page->conditionalStop && page->conditionalStop(owner,reason,error);
         };
         point->rawConfig=[this](const QByteArray &payload) {
             if (page->rawConfig) page->rawConfig(owner,payload);
@@ -753,6 +753,9 @@ void DebugPage::emitRecordingConfig() {
     if (!impl_->owner || !rawConfig) return;
     for (const auto &payload:{impl_->lastInfoConfig,impl_->lastCatalogConfig,impl_->lastFastConfig})
         if (!payload.isEmpty()) rawConfig(impl_->owner,payload);
+}
+void DebugPage::stopConditional(const QString &reason) {
+    impl_->point->stopConditional(reason);
 }
 void DebugPage::refresh(Session *s) {
     impl_->setDevice(s);

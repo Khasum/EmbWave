@@ -27,6 +27,7 @@ public:
     void setTarget(QString buildId,QString identity);
     void disconnectTarget();
     void emitRecordingConfig();
+    void stopConditional(const QString &reason=QStringLiteral("录制停止"));
     bool busy() const;
     void stop();
 private:
