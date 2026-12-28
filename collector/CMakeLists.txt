@@ -17,6 +17,8 @@ target_include_directories(embwave_sampling PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
 target_compile_definitions(embwave_sampling PUBLIC EMBWAVE_VERSION="${PROJECT_VERSION}")
 add_library(embwave_condition STATIC condition_capture.cpp)
 target_include_directories(embwave_condition PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+add_library(embwave_spool STATIC spool_store.cpp)
+target_include_directories(embwave_spool PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 find_package(Threads REQUIRED)
 add_executable(embwave-collector main.cpp watch.cpp watch_catalog.cpp watch_launch.cpp
     watch_symbols.cpp fast_watch.cpp point.cpp point_snapshot.cpp)
@@ -71,6 +73,9 @@ if(BUILD_TESTING)
     add_test(NAME collector_condition_capture_benchmark COMMAND condition_capture_benchmark
         --duration-ms 100)
     set_tests_properties(collector_condition_capture_benchmark PROPERTIES TIMEOUT 30)
+    add_executable(spool_store_test ../tests/spool_store_test.cpp)
+    target_link_libraries(spool_store_test PRIVATE embwave_spool)
+    add_test(NAME collector_spool_store COMMAND spool_store_test)
     foreach(module IN ITEMS system process mounts encode)
         add_executable(${module}_test ../tests/${module}_test.cpp)
         target_link_libraries(${module}_test PRIVATE embwave_sampling)
