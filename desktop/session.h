@@ -45,6 +45,9 @@ public:
     const QString& state() const { return state_; }
     const QStringList& diagnostics() const { return diagnostics_; }
     std::function<void()> changed;
+    // Called on the SSH worker after a snapshot passed LiveModel validation.
+    // Consumers must enqueue quickly and must not touch Qt widgets here.
+    std::function<void(const QByteArray&,quint64)> rawFrame;
     std::function<bool(const QString&)> verify;
     std::function<SshResult(const SshConfig&,const SshCallbacks&)> transport = runSsh;
 

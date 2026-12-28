@@ -199,6 +199,7 @@ void Session::attempt() {
                 model_.setTracked(tracked_);
             }
             if (!model_.apply(payload, arch, {}, invalid, config_.intervalMs, received)) return false;
+            if (rawFrame) rawFrame(payload, model_.device().deviceNs);
             ++frames_;
             queueFrame();
             return true;

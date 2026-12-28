@@ -73,7 +73,8 @@ int main(int argc, char **argv) {
     const QByteArray secret("test-input");
 
     // All captured state outlives the workers, including on early test failure.
-    std::atomic<int> connects{0}, rejections{0}, changes{0}, badPasswords{0};
+    std::atomic<int> connects{0}, rejections{0}, changes{0}, badPasswords{0}, rawFrames{0};
+    std::atomic<quint64> rawNs{0};
     std::atomic<int> cancellations{0}, noRetries{0}, shortRuns{0}, blockedCalls{0};
     std::atomic<bool> badConfig{false}, breakLink{false}, slowStopped{false};
     int approvals = 0, refusals = 0, unexpectedPrompts = 0;
@@ -116,10 +117,15 @@ int main(int argc, char **argv) {
         }
         return SshResult{SshResult::Stopped, "关闭", {}};
     };
+    live.rawFrame = [&](const QByteArray &payload,quint64 deviceNs) {
+        if (!payload.isEmpty()) ++rawFrames;
+        rawNs=deviceNs;
+    };
     live.start(secret, {});
     live.start("ignored", otherPin); // duplicate start must not replace in-flight settings
     CHECK(QTest::qWaitFor([&] { return live.device().online; }, 2000));
-    CHECK(approvals == 1 && verifiedOnMain && !badConfig && connects == 2);
+    CHECK(approvals == 1 && verifiedOnMain && !badConfig && connects == 2 &&
+          rawFrames == 1 && rawNs > 0);
     CHECK(live.device().sessionId == "session-A" && live.device().name == "live");
     CHECK(slow.active() && !slow.device().online && !slowStopped);
 
@@ -174,7 +180,7 @@ int main(int argc, char **argv) {
     cancel.stop();
     CHECK(!cancel.active() && cancel.state() == "已断开");
     CHECK(QTest::qWaitFor([&] { return live.device().online; }, 2400));
-    CHECK(live.device().sessionId == "session-B" && live.device().collectorPid == 102);
+    CHECK(live.device().sessionId == "session-B" && live.device().collectorPid == 102 && rawFrames >= 2);
     CHECK(live.device().events.isEmpty() && approvals == 1 && connects == 3 && !badConfig);
     CHECK(slow.active() && !slowStopped);
     slow.stop();
