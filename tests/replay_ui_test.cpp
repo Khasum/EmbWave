@@ -66,10 +66,12 @@ int main(int argc,char **argv) {
     auto *details=dialog.findChild<QPlainTextEdit *>();
     auto *tabs=dialog.findChild<QTabWidget *>();
     CHECK(table && table->rowCount()==8 && table->columnCount()==5 && details && tabs);
-    CHECK(tabs->count()==3 && tabs->tabText(1).contains("Watch") && tabs->tabText(2).contains("采集点"));
+    CHECK(tabs->count()==4 && tabs->tabText(1).contains("Watch") && tabs->tabText(2).contains("采集点") &&
+          tabs->tabText(3).contains("连续"));
     auto *watch=dialog.findChild<QWidget *>("replayWatchChart");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
-    CHECK(watch && points && points->rowCount()==0);
+    auto *timeline=dialog.findChild<QWidget *>("replayFrameTimeline");
+    CHECK(watch && points && timeline && points->rowCount()==0);
     dialog.show();
     app.processEvents();
     CHECK(details->toPlainText().contains("截至当前块"));

@@ -1,6 +1,7 @@
 #include "replay_dialog.h"
 #include "replay_decoder.h"
 #include "replay_source.h"
+#include "frame_timeline.h"
 #include "watch_chart.h"
 
 #include <algorithm>
@@ -31,6 +32,8 @@ struct ReplayDialog::Impl : QObject {
     QLabel *watchSummary=new QLabel;
     QTableWidget *pointTable=new QTableWidget;
     QLabel *pointSummary=new QLabel;
+    FrameTimeline *frameTimeline=new FrameTimeline;
+    QLabel *frameSummary=new QLabel;
     QLineEdit *time=new QLineEdit;
     QPushButton *previous=new QPushButton("上一条");
     QPushButton *next=new QPushButton("下一条");
@@ -72,6 +75,14 @@ struct ReplayDialog::Impl : QObject {
         pointTable->setAlternatingRowColors(true);
         pointLayout->addWidget(pointTable,1);
         analysisTabs->addTab(pointPage,"采集点事件");
+        auto *framePage=new QWidget;
+        auto *frameLayout=new QVBoxLayout(framePage);
+        frameSummary->setWordWrap(true);
+        frameLayout->addWidget(frameSummary);
+        frameTimeline->setObjectName("replayFrameTimeline");
+        frameTimeline->setMinimumHeight(220);
+        frameLayout->addWidget(frameTimeline,1);
+        analysisTabs->addTab(framePage,"连续时间线");
         splitter->addWidget(analysisTabs);
         splitter->setStretchFactor(0,4);
         splitter->setStretchFactor(1,1);
@@ -240,6 +251,18 @@ struct ReplayDialog::Impl : QObject {
         }
         pointSummary->setText(QString("文件内采集点事件 · 当前可见 %1 · 总事件 %2 · 保留上限 %3 · 缺测字段保持为空，不填零")
             .arg(rows).arg(total).arg(maxRows));
+
+        QList<FrameRow> frameRows;
+        if (useCurrentTime && currentNs) frameRows=decoder.frames().window(0,currentNs);
+        else if (useCurrentTime) frameRows=decoder.frames().window();
+        quint64 selectedId=0;
+        if (useCurrentTime && currentNs) {
+            for (const auto &row:frameRows)
+                if (row.firstNs<=currentNs) selectedId=row.id;
+        }
+        frameTimeline->setFrames(decoder.frameTags(),frameRows,selectedId,0);
+        frameSummary->setText(QString("%1 · 当前窗口 %2 帧 · 总重建 %3 帧 · 业务键关联只使用已记录的 frame-config，不按时间邻近猜测")
+            .arg(decoder.frameStatus()).arg(frameRows.size()).arg(decoder.frames().window().size()));
     }
 };
 

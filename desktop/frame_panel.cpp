@@ -9,6 +9,9 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -536,6 +539,17 @@ FramePanel::FramePanel(const PointGroup &group):d(std::make_unique<Impl>(this,gr
 FramePanel::~FramePanel()=default;
 bool FramePanel::configure() {return editPlan(this,d->group,d->draft);}
 bool FramePanel::configured() const {return !d->draft.isEmpty();}
+QByteArray FramePanel::configuration(const QString &build) const {
+    QJsonArray lanes;
+    for (const auto &mapping:d->draft) {
+        lanes.append(QJsonObject{{"tag",mapping.tag},
+                                 {"keyId",mapping.key.id},
+                                 {"qualifierId",mapping.qualifier?mapping.qualifier->id:-1}});
+    }
+    QJsonObject object{{"type","frame-config"},{"version",1},{"lanes",lanes}};
+    if (!build.isEmpty()) object.insert("buildId",build);
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
 QString FramePanel::resolve(QList<FrameLane> &lanes) const {return validate(d->group,d->draft,lanes);}
 QString FramePanel::description() const {
     QStringList parts;

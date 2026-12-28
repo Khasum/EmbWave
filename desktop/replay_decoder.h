@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fast_history.h"
+#include "frame_history.h"
 #include "live_model.h"
 #include "point_history.h"
 #include "replay_source.h"
@@ -20,6 +21,7 @@ struct ReplayDecodeStats {
     int configs=0;
     int gaps=0;
     int invalid=0;
+    int frameRows=0;
     QStringList errors;
 };
 
@@ -45,11 +47,16 @@ public:
     const LiveModel &system() const {return system_;}
     const FastHistory &fast() const {return fast_;}
     const QHash<QString,PointHistory> &pointHistories() const {return pointHistories_;}
+    const FrameHistory &frames() const {return frames_;}
+    const QStringList &frameTags() const {return frameTags_;}
+    QString frameStatus() const {return frameStatus_;}
     const ReplayEntryState &stateAt(int index) const {return states_.at(index);}
 
 private:
     bool applyConfig(const QJsonObject &object,QString &status);
     bool applyPoint(const QJsonObject &object,QString &status);
+    bool rebuildFrames();
+    struct FrameLaneSpec { QString tag; int keyId=-1; int qualifierId=-1; };
     ReplayDecodeStats stats_;
     QVector<QString> statuses_;
     QVector<ReplayEntryState> states_;
@@ -61,6 +68,11 @@ private:
     QHash<QString,QList<int>> pointSelectedIds_;
     QSet<QString> pointFieldsReady_;
     QHash<QString,PointHistory> pointHistories_;
+    QList<FrameLaneSpec> frameLaneSpecs_;
+    FrameHistory frames_;
+    QStringList frameTags_;
+    QString frameStatus_;
+    QString frameBuildId_;
     QString pointBuildId_;
     QString arch_;
 };

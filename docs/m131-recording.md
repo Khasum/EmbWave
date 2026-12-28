@@ -1,6 +1,6 @@
 # M13.1 录制基础层
 
-当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列、RecordingController、三条实时数据链路的菜单式手动录制接线，以及 ReplaySource、ReplayDecoder 和带逐块状态快照的只读录制查看窗口。回放窗口已增加 Watch 波形页和采集点事件表，复用 FastHistory 与 PointHistory 的校验结果。源码联动、连续时间线、示波器游标和双帧比较的完整离线工作区仍待后续提交。
+当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列、RecordingController、三条实时数据链路的菜单式手动录制接线，以及 ReplaySource、ReplayDecoder、逐块状态查看、Watch 波形、采集点事件表、frame-config 配置封存和只读连续时间线。源码联动、示波器游标和双帧比较的完整离线工作区仍待后续提交。
 
 ## 已实现的容器
 
@@ -42,8 +42,8 @@ RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBo
 - DebugPage 的 EWF1 高速 Watch 批次。rawFastBlock 在 GUI 线程上于 FastHistory 校验成功后触发，设备时间取本批次最后一个有效行。
 - PointPanel 的点事件 JSON 和 FrameHistory 配置。rawEvent 在 GUI 线程上于 JSON 解码后触发，事件批次取第一个事件的设备时间，握手和配置帧的时间为 0。
 
-当前可以从桌面端点击开始或停止录制，也可以打开 EWREC1 文件查看原始块、状态、序号和设备时间定位。ReplayDecoder 已复用 LiveModel、FastHistory 和 PointHistory 的校验入口，点事件只有在匹配的 `GROUP` 计划、局部变量目录、字段数量、计数器和时间顺序全部通过时才标为有效。查看窗口的详情面板同时显示截至当前块的累计状态和文件最终汇总，不会把后续记录的状态冒充为当前块，也不会补齐 Gap。Watch 页显示已解码变量的离线曲线、样本数、速率和漏周期。采集点页按 tag 展示事件序号、设备时间、间隔、CPU 与变量值，缺测字段显示为 `<缺测>`。下一步是把这些数据接入离线设备页、示波器游标、连续时间线及双帧比较视图，并补充断线结束标记。
+当前可以从桌面端点击开始或停止录制，也可以打开 EWREC1 文件查看原始块、状态、序号和设备时间定位。ReplayDecoder 已复用 LiveModel、FastHistory 和 PointHistory 的校验入口，点事件只有在匹配的 `GROUP` 计划、局部变量目录、字段数量、计数器和时间顺序全部通过时才标为有效。回放窗口的 Watch 页显示已解码变量曲线、样本数、速率和漏周期，采集点页按 tag 展示事件序号、设备时间、间隔、CPU 与变量值，缺测字段显示为 `<缺测>`。连续时间线只使用封存的 frame-config 和已校验事件重建 FrameHistory，旧录制没有 frame-config 时明确提示无法重建，不按时间邻近猜测。源码联动、示波器游标和双帧比较仍待后续提交。
 
 ## 验证
 
-Windows Release 下非集成 ctest 为 27/27 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调，replay 测试覆盖顺序游标、混合通道时间索引、Gap 保留、时间定位、Watch 目录、FAST 配置、点计划、局部变量目录、PointHistory 事件解码、逐块状态快照和详情面板渲染。WSL2 的 Linux 采集器回归为 13/13 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。
+Windows Release 下非集成 ctest 为 28/28 通过，recording 与 replay 测试覆盖容器、配置、时间索引、Gap、Watch、PointHistory、FrameHistory 和逐块状态。WSL2 的 Linux 采集器回归为 13/13 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。

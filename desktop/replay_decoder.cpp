@@ -28,6 +28,11 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
     pointSelectedIds_.clear();
     pointFieldsReady_.clear();
     pointHistories_.clear();
+    frameLaneSpecs_.clear();
+    frames_=FrameHistory{};
+    frameTags_.clear();
+    frameStatus_.clear();
+    frameBuildId_.clear();
     pointBuildId_.clear();
     arch_=expectedArch.isEmpty()?source.metadata().value("arch").toString():expectedArch;
     for (int i=0;i<source.entries().size();++i) {
@@ -110,11 +115,62 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
         for (const auto id:fast_.selected())
             if (id>=0 && id<fast_.variables().size()) state.fastVariables.append(fast_.variables().at(id).name);
     }
+    rebuildFrames();
+    stats_.frameRows=frames_.window().size();
     return stats_;
 }
 
 bool ReplayDecoder::applyConfig(const QJsonObject &object,QString &status) {
     const auto type=object.value("type").toString();
+    if (type=="frame-config") {
+        frameLaneSpecs_.clear();
+        frames_=FrameHistory{};
+        frameTags_.clear();
+        frameBuildId_.clear();
+        if (object.value("version").toInt(1)!=1 || !object.value("lanes").isArray()) {
+            status="帧关联配置无效";
+            return false;
+        }
+        const auto buildId=object.value("buildId").toString();
+        if (!buildId.isEmpty() && !pointBuildId_.isEmpty() && buildId!=pointBuildId_) {
+            status="帧关联配置 Build ID 不匹配";
+            return false;
+        }
+        const auto values=object.value("lanes").toArray();
+        frameBuildId_=buildId;
+        if (values.isEmpty()) {
+            frameLaneSpecs_.clear();
+            frames_=FrameHistory{};
+            frameTags_.clear();
+            frameStatus_="帧关联已关闭";
+            status=frameStatus_;
+            return true;
+        }
+        if (values.size()<2 || values.size()>16) {
+            status="帧关联阶段数量无效";
+            return false;
+        }
+        QList<FrameLaneSpec> specs;
+        QSet<QString> tags;
+        for (const auto &value:values) {
+            const auto lane=value.toObject();
+            const auto tag=lane.value("tag").toString();
+            const int keyId=lane.value("keyId").toInt(-1);
+            const int qualifierId=lane.value("qualifierId").toInt(-1);
+            if (tag.isEmpty() || tags.contains(tag) || keyId<0 || qualifierId<-1 || keyId==qualifierId) {
+                status="帧关联阶段或字段无效";
+                return false;
+            }
+            tags.insert(tag);
+            specs.append({tag,keyId,qualifierId});
+        }
+        frameLaneSpecs_=std::move(specs);
+        frames_=FrameHistory{};
+        frameTags_.clear();
+        frameStatus_="帧关联配置已应用，等待局部变量目录";
+        status=frameStatus_;
+        return true;
+    }
     if (type=="fast-config") {
         const auto values=object.value("ids").toArray();
         QList<int> ids;
@@ -254,6 +310,57 @@ bool ReplayDecoder::applyPoint(const QJsonObject &object,QString &status) {
     stats_.pointEvents+=events.size();
     stats_.pointSamples+=events.size();
     status=type=="done"?"点事件完成并通过校验":"点事件通过校验";
+    return true;
+}
+
+bool ReplayDecoder::rebuildFrames() {
+    frames_=FrameHistory{};
+    frameTags_.clear();
+    if (frameLaneSpecs_.isEmpty()) {
+        frameStatus_="没有帧关联配置，不能重建业务帧";
+        return false;
+    }
+    if (!frameBuildId_.isEmpty() && !pointBuildId_.isEmpty() && frameBuildId_!=pointBuildId_) {
+        frameStatus_="帧关联配置 Build ID 不匹配";
+        return false;
+    }
+    QList<FrameLane> lanes;
+    for (const auto &spec:frameLaneSpecs_) {
+        if (!pointFieldsReady_.contains(spec.tag)) {
+            frameStatus_="帧关联缺少 "+spec.tag+" 的局部变量目录";
+            return false;
+        }
+        const auto selected=pointSelectedIds_.value(spec.tag);
+        const int key=selected.indexOf(spec.keyId);
+        const int qualifier=spec.qualifierId<0?-1:selected.indexOf(spec.qualifierId);
+        if (key<0 || (spec.qualifierId>=0 && qualifier<0) || key==qualifier) {
+            frameStatus_="帧关联字段不在已采集变量中 · "+spec.tag;
+            return false;
+        }
+        lanes.append({spec.tag,key,qualifier});
+        frameTags_.append(spec.tag);
+    }
+    if (!frames_.reset(lanes)) {
+        frameStatus_="帧关联阶段配置无法建立";
+        frameTags_.clear();
+        return false;
+    }
+    struct Item {QString tag; PointEvent event;};
+    QList<Item> items;
+    for (const auto &spec:frameLaneSpecs_) {
+        const auto it=pointHistories_.constFind(spec.tag);
+        if (it==pointHistories_.cend()) continue;
+        for (const auto &event:it.value().events()) items.append({spec.tag,event});
+    }
+    std::sort(items.begin(),items.end(),[](const Item &a,const Item &b) {
+        if (a.event.ns!=b.event.ns) return a.event.ns<b.event.ns;
+        if (a.event.ordinal!=b.event.ordinal) return a.event.ordinal<b.event.ordinal;
+        return a.tag<b.tag;
+    });
+    for (const auto &item:items) frames_.append(item.tag,item.event);
+    frameStatus_=QString("帧关联已重建 · %1 个阶段 · %2 帧")
+        .arg(frameTags_.size()).arg(frames_.window().size());
+    if (frames_.invalid()) frameStatus_+=QString(" · %1 条事件缺少可用业务键").arg(frames_.invalid());
     return true;
 }
 

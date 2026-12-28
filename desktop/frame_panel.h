@@ -1,6 +1,7 @@
 #pragma once
 
 #include "point_group.h"
+#include <QByteArray>
 #include <QWidget>
 #include <functional>
 #include <memory>
@@ -15,6 +16,7 @@ public:
     ~FramePanel() override;
     bool configure();
     bool configured() const;
+    QByteArray configuration(const QString &build={}) const;
     QString resolve(QList<FrameLane> &lanes) const;
     QString description() const;
     void reset();

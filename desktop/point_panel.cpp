@@ -246,6 +246,7 @@ struct PointPanel::Impl : QObject {
     IntervalPlot *plot=id(new IntervalPlot,"pointPlot");
     PointGroup group;
     QByteArray lastConfig;
+    QByteArray lastFrameConfig;
     FramePanel *frames=new FramePanel(group);
     QPushButton *frameConfigure=id(new QPushButton("帧关联…"),"frameConfigure");
     QPushButton *frameLocate=id(new QPushButton("定位帧"),"frameLocate");
@@ -410,6 +411,8 @@ struct PointPanel::Impl : QObject {
         frames->resumed=[this]{releaseFrame();};
         connect(frameConfigure,&QPushButton::clicked,this,[this]{
             if (phase==Ready && frames->configure()) {
+                lastFrameConfig=frames->configuration(build);
+                if (host->rawConfig) host->rawConfig(lastFrameConfig);
                 edited();
                 message(frames->configured()?frames->description():"下轮不进行帧关联。");
             }
@@ -755,6 +758,7 @@ struct PointPanel::Impl : QObject {
         retire();
         group={};
         lastConfig.clear();
+        lastFrameConfig.clear();
         dropFrames();
         selected.clear();
         pendingQueries.clear();
@@ -1303,6 +1307,7 @@ bool PointPanel::busy() const {return d->busy();}
 void PointPanel::stop() {d->disarm();}
 void PointPanel::emitRecordingConfig() {
     if (!d->lastConfig.isEmpty() && d->host->rawConfig) d->host->rawConfig(d->lastConfig);
+    if (!d->lastFrameConfig.isEmpty() && d->host->rawConfig) d->host->rawConfig(d->lastFrameConfig);
 }
 void PointPanel::setTarget(QString id,QString name) {
     d->build=std::move(id);
