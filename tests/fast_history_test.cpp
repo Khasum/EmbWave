@@ -86,8 +86,10 @@ bool numeric() {
     CHECK(h.readings(origin+1000)==second);
     const auto stats=h.rangeStats(origin,origin+3000);
     CHECK(stats.size()==8 && stats[0].name=="u64" && stats[0].minimum=="18446744073709551613" &&
-          stats[0].maximum=="18446744073709551615" && stats[0].samples==4 && stats[0].gaps==0);
+          stats[0].maximum=="18446744073709551615" && stats[0].p95=="18446744073709551615" &&
+          stats[0].p99=="18446744073709551615" && stats[0].samples==4 && stats[0].gaps==0);
     CHECK(stats[1].minimum=="-9223372036854775808" && stats[1].maximum=="-9223372036854775806" &&
+          stats[1].p95=="-9223372036854775806" && stats[1].p99=="-9223372036854775806" &&
           stats[1].samples==4);
     // All four timestamps are in one pixel. The first and last are equal.
     // Both interior extrema must survive, even when converted doubles coincide.
@@ -115,9 +117,11 @@ bool gapsAndRevision() {
     CHECK(h.missed()==2 && h.spanPeakNs()==80 && h.rate()==600);
     const auto stats=h.rangeStats(origin,origin+5000);
     CHECK(stats.size()==2 && stats[0].samples==4 && stats[0].gaps==2 &&
-          stats[0].minimum=="10" && stats[0].maximum=="13");
+          stats[0].minimum=="10" && stats[0].maximum=="13" &&
+          stats[0].p95=="13" && stats[0].p99=="13");
     CHECK(stats[1].samples==3 && stats[1].gaps==3 &&
-          stats[1].minimum=="0" && stats[1].maximum=="0");
+          stats[1].minimum=="0" && stats[1].maximum=="0" &&
+          stats[1].p95=="0" && stats[1].p99=="0");
     const auto t=h.traces(h.lastUs(),10,100);
     CHECK(t[0].points.size()==5 && std::isnan(t[0].points[3].value));
     CHECK(t[1].points.size()==5 && std::isnan(t[1].points[1].value) &&

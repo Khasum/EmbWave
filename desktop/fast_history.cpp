@@ -196,7 +196,13 @@ QList<FastRangeStat> FastHistory::rangeStats(qint64 firstUs,qint64 lastUs) const
         stat.name=var.name;
         bool have=false;
         quint64 minimum=0,maximum=0;
+        QVector<quint64> values;
         long double sum=0;
+        const auto less=[&](quint64 a,quint64 b) {
+            if (var.kind=='i') return asSigned(a,var.size)<asSigned(b,var.size);
+            if (var.kind=='f') return var.number(a)<var.number(b);
+            return a<b;
+        };
         for (const auto &block:blocks_) {
             const int slot=int(block->ids.indexOf(id));
             const auto &rows=block->rows;
@@ -222,14 +228,10 @@ QList<FastRangeStat> FastHistory::rangeStats(qint64 firstUs,qint64 lastUs) const
                     minimum=maximum=raw;
                     have=true;
                 } else {
-                    const auto less=[&](quint64 a,quint64 b) {
-                        if (var.kind=='i') return asSigned(a,var.size)<asSigned(b,var.size);
-                        if (var.kind=='f') return var.number(a)<var.number(b);
-                        return a<b;
-                    };
                     if (less(raw,minimum)) minimum=raw;
                     if (less(maximum,raw)) maximum=raw;
                 }
+                values.append(raw);
                 sum+=var.number(raw);
                 ++stat.samples;
             }
@@ -238,8 +240,17 @@ QList<FastRangeStat> FastHistory::rangeStats(qint64 firstUs,qint64 lastUs) const
             stat.minimum=var.text(minimum);
             stat.maximum=var.text(maximum);
             stat.average=QString::number(double(sum/stat.samples),'g',15);
+            std::sort(values.begin(),values.end(),less);
+            const auto percentile=[&](int p) {
+                // Nearest-rank percentile. The rank is at least one, and the
+                // result remains an exact source value for integer channels.
+                const qsizetype rank=std::max<qsizetype>(1,(values.size()*p+99)/100);
+                return var.text(values.at(std::min(rank-1,values.size()-1)));
+            };
+            stat.p95=percentile(95);
+            stat.p99=percentile(99);
         } else {
-            stat.minimum=stat.maximum=stat.average="—";
+            stat.minimum=stat.maximum=stat.average=stat.p95=stat.p99="—";
         }
         result.append(std::move(stat));
     }

@@ -25,6 +25,8 @@ struct FastRangeStat {
     QString minimum;
     QString maximum;
     QString average;
+    QString p95;
+    QString p99;
     quint64 samples=0;
     quint64 gaps=0;
 };

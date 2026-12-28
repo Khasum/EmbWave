@@ -214,11 +214,11 @@ struct ReplayDialog::Impl : QObject {
                 const int id=history.selected().at(i);
                 if (watchVisibilityReady && !watchVisibleIds.contains(id)) continue;
                 const auto &stat=stats.at(i);
-                lines.append(QString("%1 · n=%2 · min=%3 · max=%4 · 平均=%5 · 漏周期=%6")
+                lines.append(QString("%1 · n=%2 · min=%3 · max=%4 · 平均=%5 · P95=%6 · P99=%7 · 漏周期=%8")
                     .arg(stat.name).arg(stat.samples).arg(stat.minimum).arg(stat.maximum)
-                    .arg(stat.average).arg(stat.gaps));
+                    .arg(stat.average).arg(stat.p95).arg(stat.p99).arg(stat.gaps));
             }
-            watchRangeSummary->setText(QString("区间统计 A→B · Δt %1 μs · 平均值可能有数值舍入\n%2")
+            watchRangeSummary->setText(QString("区间统计 A→B · Δt %1 μs · P95/P99 采用最近秩 · 平均值可能有数值舍入\n%2")
                 .arg(watchCursors[1]-watchCursors[0])
                 .arg(lines.isEmpty()?QString("没有可见变量"):lines.join("\n")));
         } else {
