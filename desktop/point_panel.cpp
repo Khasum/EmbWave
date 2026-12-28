@@ -1020,6 +1020,7 @@ struct PointPanel::Impl : QObject {
         queryNext();
     }
     void accept(const QByteArray &frame) {
+        if (host->rawEvent) host->rawEvent(frame);
         const auto obj=QJsonDocument::fromJson(frame).object();
         const auto type=obj["type"].toString();
         if (type=="idle") return;

@@ -634,6 +634,7 @@ struct DebugPage::Impl : QObject {
 
     void accept(QByteArrayView bytes) {
         if (bytes.startsWith("EWF1")) {
+            if (page->rawFastBlock) page->rawFastBlock(bytes.toByteArray());
             if (!live.ingest(bytes)) return finish("高速批次无效或序号不连续，已停止以保护历史记录");
             dirty=true;
             if (live.complete()) single=false;
