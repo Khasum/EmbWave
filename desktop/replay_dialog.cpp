@@ -13,14 +13,17 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QSet>
 
 namespace monitor {
 
@@ -37,6 +40,9 @@ struct ReplayDialog::Impl : QObject {
     WatchChart *watchChart=new WatchChart;
     QLabel *watchSummary=new QLabel;
     QLabel *watchCursorSummary=new QLabel;
+    QLabel *watchRangeSummary=new QLabel;
+    QToolButton *watchVariables=new QToolButton;
+    QMenu *watchVariableMenu=nullptr;
     QTableWidget *pointTable=new QTableWidget;
     QLabel *pointSummary=new QLabel;
     QTableWidget *sourceTable=new QTableWidget;
@@ -51,6 +57,8 @@ struct ReplayDialog::Impl : QObject {
     std::unique_ptr<PointGroup> compareGroup;
     qint64 watchCursors[2]={-1,-1};
     int watchWindowMs=10000;
+    QSet<int> watchVisibleIds;
+    bool watchVisibilityReady=false;
 
     void openSourceAt(const QString &tag) {
         const auto site=decoder.sourceSites().value(tag);
@@ -97,18 +105,79 @@ struct ReplayDialog::Impl : QObject {
         preview.exec();
     }
 
+    qint64 currentWatchEndUs() const {
+        const auto *entry=source.current();
+        return entry && entry->deviceNs ? qint64(entry->deviceNs/1000) : decoder.fast().lastUs();
+    }
+
+    void updateWatchVariableButton() {
+        const auto &history=decoder.fast();
+        if (!watchVisibilityReady) {
+            watchVariables->setText("变量");
+            return;
+        }
+        watchVariables->setText(QString("变量 %1/%2").arg(watchVisibleIds.size()).arg(history.selected().size()));
+    }
+
+    void rebuildWatchVariables() {
+        if (!watchVariableMenu) return;
+        watchVariableMenu->clear();
+        watchVisibleIds.clear();
+        watchVisibilityReady=true;
+        const auto &history=decoder.fast();
+        auto *all=watchVariableMenu->addAction("全部显示");
+        auto *none=watchVariableMenu->addAction("全部隐藏");
+        watchVariableMenu->addSeparator();
+        for (const int id:history.selected()) {
+            if (id<0 || id>=history.variables().size()) continue;
+            watchVisibleIds.insert(id);
+            auto *action=watchVariableMenu->addAction(history.variables().at(id).name);
+            action->setCheckable(true);
+            action->setChecked(true);
+            connect(action,&QAction::toggled,this,[this,id](bool visible) {
+                if (visible) watchVisibleIds.insert(id);
+                else watchVisibleIds.remove(id);
+                updateWatchVariableButton();
+                refreshWatch(currentWatchEndUs());
+            });
+        }
+        connect(all,&QAction::triggered,this,[this] {
+            watchVisibleIds.clear();
+            for (const int id:decoder.fast().selected()) watchVisibleIds.insert(id);
+            for (auto *action:watchVariableMenu->actions())
+                if (action->isCheckable()) action->setChecked(true);
+            updateWatchVariableButton();
+            refreshWatch(currentWatchEndUs());
+        });
+        connect(none,&QAction::triggered,this,[this] {
+            watchVisibleIds.clear();
+            for (auto *action:watchVariableMenu->actions())
+                if (action->isCheckable()) action->setChecked(false);
+            updateWatchVariableButton();
+            refreshWatch(currentWatchEndUs());
+        });
+        updateWatchVariableButton();
+    }
+
     void refreshWatch(qint64 endUs) {
         const auto &history=decoder.fast();
-        const auto traces=endUs ? history.traces(endUs,watchWindowMs,800) : QList<WatchTrace>{};
+        auto traces=endUs ? history.traces(endUs,watchWindowMs,800) : QList<WatchTrace>{};
+        if (watchVisibilityReady) {
+            QList<WatchTrace> visible;
+            const auto &ids=history.selected();
+            for (int i=0;i<traces.size() && i<ids.size();++i)
+                if (watchVisibleIds.contains(ids.at(i))) visible.append(traces.at(i));
+            traces=std::move(visible);
+        }
         watchChart->setData(traces,watchWindowMs);
         watchChart->setViewport(endUs,watchCursors[0],watchCursors[1]);
+        QStringList visibleNames;
+        for (const int id:history.selected())
+            if ((!watchVisibilityReady || watchVisibleIds.contains(id)) && id>=0 && id<history.variables().size())
+                visibleNames.append(history.variables().at(id).name);
         watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 窗口 %4 ms · 变量 %5")
             .arg(history.samples()).arg(history.rate(),0,'f',2).arg(history.missed()).arg(watchWindowMs)
-            .arg(history.variables().isEmpty()?QString("—"):[&] {
-                QStringList names;
-                for (const auto &variable:history.variables()) names.append(variable.name);
-                return names.join("、");
-            }()));
+            .arg(visibleNames.isEmpty()?QString("无"):visibleNames.join("、")));
         if (watchCursors[0]<0 && watchCursors[1]<0) {
             watchCursorSummary->setText("左键设游标 A · 右键或 Shift + 左键设游标 B · 游标会吸附到最近样本");
         } else {
@@ -120,6 +189,7 @@ struct ReplayDialog::Impl : QObject {
                 QStringList readings;
                 for (int i=0;i<values.size() && i<history.selected().size();++i) {
                     const int id=history.selected().at(i);
+                    if (watchVisibilityReady && !watchVisibleIds.contains(id)) continue;
                     if (id>=0 && id<history.variables().size())
                         readings.append(history.variables().at(id).name+"="+values.at(i));
                 }
@@ -130,6 +200,23 @@ struct ReplayDialog::Impl : QObject {
             if (watchCursors[0]>=0 && watchCursors[1]>=0)
                 lines.append(QString("A → B · Δt %1 μs").arg(watchCursors[1]-watchCursors[0]));
             watchCursorSummary->setText(lines.join("\n"));
+        }
+        if (watchCursors[0]>=0 && watchCursors[1]>=0) {
+            const auto stats=history.rangeStats(watchCursors[0],watchCursors[1]);
+            QStringList lines;
+            for (int i=0;i<stats.size() && i<history.selected().size();++i) {
+                const int id=history.selected().at(i);
+                if (watchVisibilityReady && !watchVisibleIds.contains(id)) continue;
+                const auto &stat=stats.at(i);
+                lines.append(QString("%1 · n=%2 · min=%3 · max=%4 · 平均=%5 · 漏周期=%6")
+                    .arg(stat.name).arg(stat.samples).arg(stat.minimum).arg(stat.maximum)
+                    .arg(stat.average).arg(stat.gaps));
+            }
+            watchRangeSummary->setText(QString("区间统计 A→B · Δt %1 μs · 平均值可能有数值舍入\n%2")
+                .arg(watchCursors[1]-watchCursors[0])
+                .arg(lines.isEmpty()?QString("没有可见变量"):lines.join("\n")));
+        } else {
+            watchRangeSummary->setText("区间统计将在设置 A、B 两个游标后显示");
         }
     }
 
@@ -159,6 +246,18 @@ struct ReplayDialog::Impl : QObject {
         watchCursorSummary->setObjectName("replayWatchCursorSummary");
         watchCursorSummary->setWordWrap(true);
         watchLayout->addWidget(watchCursorSummary);
+        watchRangeSummary->setObjectName("replayWatchRangeSummary");
+        watchRangeSummary->setWordWrap(true);
+        watchLayout->addWidget(watchRangeSummary);
+        watchVariables->setObjectName("replayWatchVariables");
+        watchVariables->setText("变量");
+        watchVariables->setPopupMode(QToolButton::InstantPopup);
+        watchVariableMenu=new QMenu(watchVariables);
+        watchVariables->setMenu(watchVariableMenu);
+        auto *watchControls=new QHBoxLayout;
+        watchControls->addWidget(watchVariables);
+        watchControls->addStretch();
+        watchLayout->addLayout(watchControls);
         watchChart->setMinimumHeight(220);
         watchLayout->addWidget(watchChart,1);
         analysisTabs->addTab(watchPage,"Watch 波形");
@@ -304,6 +403,7 @@ struct ReplayDialog::Impl : QObject {
         }
         const auto &m=source.metadata();
         const auto decoded=decoder.decode(source,m["arch"].toString());
+        rebuildWatchVariables();
         compareGroup=std::make_unique<PointGroup>(decoder.pointGroup());
         sourceTable->setRowCount(0);
         QStringList sourceTags=decoder.sourceSites().keys();

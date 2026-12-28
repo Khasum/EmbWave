@@ -7,12 +7,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTest>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QtEndian>
 #include <cstdio>
 
@@ -74,13 +76,25 @@ int main(int argc,char **argv) {
     auto *watch=dialog.findChild<QWidget *>("replayWatchChart");
     auto *watchSummary=dialog.findChild<QLabel *>("replayWatchSummary");
     auto *watchCursor=dialog.findChild<QLabel *>("replayWatchCursorSummary");
+    auto *watchRange=dialog.findChild<QLabel *>("replayWatchRangeSummary");
+    auto *watchVariables=dialog.findChild<QToolButton *>("replayWatchVariables");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
     auto *timeline=dialog.findChild<QWidget *>("replayFrameTimeline");
     auto *sources=dialog.findChild<QTableWidget *>("replaySourceTable");
     auto *compare=dialog.findChild<QPushButton *>("replayFrameCompare");
     auto *latest=dialog.findChild<QPushButton *>("replayLatest");
-    CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchCursor && watchCursor->text().contains("游标 A") && points && timeline && sources && compare && latest && latest->isEnabled() && !compare->isEnabled() &&
+    CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchCursor && watchCursor->text().contains("游标 A") && watchRange && watchRange->text().contains("区间统计将在") && watchVariables && watchVariables->text()=="变量 1/1" && watchVariables->menu() && points && timeline && sources && compare && latest && latest->isEnabled() && !compare->isEnabled() &&
           points->columnCount()==7 && points->rowCount()==0);
+    QAction *variableAction=nullptr;
+    for (auto *action:watchVariables->menu()->actions())
+        if (action->isCheckable()) { variableAction=action; break; }
+    CHECK(variableAction);
+    variableAction->setChecked(false);
+    app.processEvents();
+    CHECK(watchVariables->text()=="变量 0/1" && watchSummary->text().contains("变量 无"));
+    variableAction->setChecked(true);
+    app.processEvents();
+    CHECK(watchVariables->text()=="变量 1/1");
     auto *chart=static_cast<WatchChart *>(dialog.findChild<QWidget *>("replayWatchChart"));
     CHECK(chart && chart->zoom);
     chart->zoom(-1);

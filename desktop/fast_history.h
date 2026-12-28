@@ -20,6 +20,15 @@ struct FastRecord {
     std::array<quint64,8> raw{};
 };
 
+struct FastRangeStat {
+    QString name;
+    QString minimum;
+    QString maximum;
+    QString average;
+    quint64 samples=0;
+    quint64 gaps=0;
+};
+
 // Complete blocks are immutable. A paused view shares them with the live
 // writer, which only copies the tail block before the next append.
 class FastHistory {
@@ -29,6 +38,7 @@ public:
     bool ingest(QByteArrayView bytes);
     QList<WatchTrace> traces(qint64 endUs,int windowMs,int pixels) const;
     QStringList readings(qint64 wantedUs,qint64 *snapped=nullptr) const;
+    QList<FastRangeStat> rangeStats(qint64 firstUs,qint64 lastUs) const;
     const QList<FastVariable> &variables() const {return vars_;}
     const QList<int> &selected() const {return ids_;}
     qint64 lastUs() const {return lastNs_/1000;}

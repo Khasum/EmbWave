@@ -186,6 +186,66 @@ QStringList FastHistory::readings(qint64 us,qint64 *snapped) const {
     return values;
 }
 
+QList<FastRangeStat> FastHistory::rangeStats(qint64 firstUs,qint64 lastUs) const {
+    QList<FastRangeStat> result;
+    const qint64 low=std::min(firstUs,lastUs), high=std::max(firstUs,lastUs);
+    result.reserve(ids_.size());
+    for (const int id:ids_) {
+        const auto &var=vars_.at(id);
+        FastRangeStat stat;
+        stat.name=var.name;
+        bool have=false;
+        quint64 minimum=0,maximum=0;
+        long double sum=0;
+        for (const auto &block:blocks_) {
+            const int slot=int(block->ids.indexOf(id));
+            const auto &rows=block->rows;
+            const auto begin=block==blocks_.front()?firstRow_:0;
+            if (slot<0) {
+                for (qsizetype i=begin;i<rows.size();++i) {
+                    const qint64 us=qint64(rows.at(i).ns/1000);
+                    if (us>=low && us<=high) ++stat.gaps;
+                }
+                continue;
+            }
+            for (qsizetype i=begin;i<rows.size();++i) {
+                const auto &row=rows.at(i);
+                const qint64 us=qint64(row.ns/1000);
+                if (us<low) continue;
+                if (us>high) break;
+                const auto raw=row.raw[slot];
+                if ((var.kind=='f' && !std::isfinite(var.number(raw))) || row.missed) {
+                    stat.gaps+=row.missed?row.missed:1;
+                    if (var.kind=='f' && !std::isfinite(var.number(raw))) continue;
+                }
+                if (!have) {
+                    minimum=maximum=raw;
+                    have=true;
+                } else {
+                    const auto less=[&](quint64 a,quint64 b) {
+                        if (var.kind=='i') return asSigned(a,var.size)<asSigned(b,var.size);
+                        if (var.kind=='f') return var.number(a)<var.number(b);
+                        return a<b;
+                    };
+                    if (less(raw,minimum)) minimum=raw;
+                    if (less(maximum,raw)) maximum=raw;
+                }
+                sum+=var.number(raw);
+                ++stat.samples;
+            }
+        }
+        if (have) {
+            stat.minimum=var.text(minimum);
+            stat.maximum=var.text(maximum);
+            stat.average=QString::number(double(sum/stat.samples),'g',15);
+        } else {
+            stat.minimum=stat.maximum=stat.average="—";
+        }
+        result.append(std::move(stat));
+    }
+    return result;
+}
+
 QList<WatchTrace> FastHistory::traces(qint64 endUs,int windowMs,int pixels) const {
     QList<WatchTrace> result;
     const qint64 start=endUs-qint64(windowMs)*1000;
