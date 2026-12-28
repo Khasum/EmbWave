@@ -286,6 +286,7 @@ struct PointPanel::Impl : QObject {
     ConditionalPointRule activeDeviceRule;
     quint64 spoolCursor=0;
     QString spoolSession;
+    bool spoolHasMore=false;
     ConditionSpoolDedup liveSpoolSegments;
     bool scheduledSpoolDiscover=false;
 
@@ -447,8 +448,13 @@ struct PointPanel::Impl : QObject {
             } else openConditionalCapture();
         });
         connect(spoolFetch,&QPushButton::clicked,this,[this] {
-            host->requestConditionSpoolGet(spoolCursor,64,256*1024);
-            message(QString("正在取回设备条件段 · 从序号 %1 开始").arg(spoolCursor+1));
+            if (phase==Ready && !spoolSession.isEmpty()) {
+                host->requestConditionSpoolGetSession(spoolSession,spoolCursor,64,256*1024);
+                message(QString("正在继续取回历史设备条件段 · 从序号 %1 开始").arg(spoolCursor+1));
+            } else {
+                host->requestConditionSpoolGet(spoolCursor,64,256*1024);
+                message(QString("正在取回设备条件段 · 从序号 %1 开始").arg(spoolCursor+1));
+            }
         });
         connect(spoolDiscover,&QPushButton::clicked,this,[this] {
             host->requestConditionSpoolDiscover();
@@ -598,6 +604,11 @@ struct PointPanel::Impl : QObject {
     }
     void status(Phase next,const QString &s) {
         phase=next;
+        if (next==Active && !spoolSession.isEmpty()) {
+            spoolSession.clear();
+            spoolCursor=0;
+            spoolHasMore=false;
+        }
         deadline.start();
         message(s);
         syncMarks();
@@ -682,7 +693,9 @@ struct PointPanel::Impl : QObject {
             (deviceConditionStopPending?QStringLiteral("正在停止设备条件…"):
              (conditionalActive?QStringLiteral("停止条件录制"):QStringLiteral("条件录制…")));
         conditional->setText(conditionalText);
-        spoolFetch->setEnabled(phase==Active && channel);
+        const bool historicalMore=phase==Ready && channel && !spoolSession.isEmpty() && spoolHasMore;
+        const bool liveFetch=phase==Active && channel && spoolSession.isEmpty();
+        spoolFetch->setEnabled(historicalMore || liveFetch);
         spoolDiscover->setEnabled(phase==Ready && channel);
         const bool linked=!group.frames.lanes().isEmpty();
         bottom->setTabVisible(bottom->indexOf(frames),linked);
@@ -1001,6 +1014,7 @@ struct PointPanel::Impl : QObject {
         activeDeviceRule={};
         spoolCursor=0;
         spoolSession.clear();
+        spoolHasMore=false;
         liveSpoolSegments.clear();
         scheduledSpoolDiscover=false;
         dropFrames();
@@ -1383,6 +1397,7 @@ struct PointPanel::Impl : QObject {
                 message("设备条件 spool 分页响应无效");
                 return;
             }
+            spoolHasMore=obj["hasMore"].toBool();
             quint64 dropped=0;
             if (obj.contains("dropped") && !jsonU64(obj["dropped"],dropped)) {
                 message("设备条件 spool 丢弃计数无效");
@@ -1468,6 +1483,7 @@ struct PointPanel::Impl : QObject {
                     .arg(recordsValue.toArray().size())
                     .arg((obj["hasMore"].toBool()?QString("，下一页序号 %1").arg(nextOrdinal):QString())+loss));
             }
+            controls();
             return;
         }
         if (type=="condition-spool-rejected") {
@@ -1478,7 +1494,9 @@ struct PointPanel::Impl : QObject {
         if (type=="condition-spool-cleared") {
             spoolCursor=0;
             spoolSession.clear();
+            spoolHasMore=false;
             message("设备条件 spool 已清空");
+            controls();
             return;
         }
         if (type=="condition-segment") {
@@ -1862,7 +1880,9 @@ void PointPanel::requestConditionSpoolGetSession(const QString &sessionNonce,
     }
     d->spoolSession=sessionNonce;
     d->spoolCursor=afterOrdinal;
+    d->spoolHasMore=false;
     d->liveSpoolSegments.clear();
+    d->controls();
     d->requestSpool("CONDITION-SPOOL GET-SESSION "+sessionNonce.toLatin1()+' '+
                     QByteArray::number(afterOrdinal)+' '+QByteArray::number(limit)+' '+
                     QByteArray::number(maxBytes));
@@ -1880,6 +1900,7 @@ void PointPanel::disconnectTarget() {
     d->build.clear();
     d->spoolCursor=0;
     d->spoolSession.clear();
+    d->spoolHasMore=false;
     d->liveSpoolSegments.clear();
     if (d->channel || !d->group.tracks.empty()) d->failed("原设备连接结束，保留历史。请重新选择进程。");
 }

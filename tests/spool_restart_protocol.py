@@ -1,8 +1,8 @@
 """Black-box cross-collector condition spool recovery test.
 
-The test seeds one valid non-empty EWSP file for the same process instance,
+The test seeds a valid non-empty EWSP file for the same process instance,
 terminates the first collector, starts a second collector, and retrieves the
-old session through DISCOVER and GET-SESSION. It needs no Perf breakpoint.
+old session through DISCOVER and paged GET-SESSION. It needs no Perf breakpoint.
 """
 import json
 import os
@@ -110,9 +110,14 @@ def write_historical_spool(directory, pid, build, nonce):
         "samples": [{"ns": "100", "value": "1"}],
     }, separators=(",", ":")).encode()
     header = b"EWSP001\0" + struct.pack("<II", 1, len(identity)) + identity
-    record = struct.pack("<IQQI", len(payload), 1, 100, crc32(payload)) + payload
+    second = payload.replace(b'"triggerNs":"100"', b'"triggerNs":"200"')
+    second = second.replace(b'"firstNs":"100"', b'"firstNs":"200"')
+    second = second.replace(b'"lastNs":"100"', b'"lastNs":"200"')
+    second = second.replace(b'"ns":"100"', b'"ns":"200"')
+    records = (struct.pack("<IQQI", len(payload), 1, 100, crc32(payload)) + payload +
+               struct.pack("<IQQI", len(second), 2, 200, crc32(second)) + second)
     path = Path(directory) / f"condition-{fnv1a(identity):016x}.ewsp"
-    path.write_bytes(header + record)
+    path.write_bytes(header + records)
     os.chmod(path, 0o600)
     return path
 
@@ -162,11 +167,12 @@ def main(collector):
                 old = next(row for row in sessions if row.get("sessionNonce") == old_nonce)
                 check(old.get("hasRecords") is True,
                       "non-empty historical discovery metadata")
-                send(second, f"CONDITION-SPOOL GET-SESSION {old_nonce}")
+                send(second, f"CONDITION-SPOOL GET-SESSION {old_nonce} 0 1 256000")
                 page = wait_type(second, "condition-spool-get")
                 check(page.get("ready") is True and page.get("historical") is True and
-                      page.get("sessionNonce") == old_nonce and len(page["records"]) == 1,
-                      "non-empty historical page after collector restart")
+                      page.get("sessionNonce") == old_nonce and len(page["records"]) == 1 and
+                      page.get("hasMore") is True and page.get("nextOrdinal") == "1",
+                      "first historical page after collector restart")
                 record = page["records"][0]
                 check(record["ordinal"] == "1" and record["timestampNs"] == "100",
                       "historical record metadata")
@@ -174,6 +180,14 @@ def main(collector):
                 check(stored.get("type") == "condition-segment" and
                       stored.get("version") == 1 and stored["samples"][0]["value"] == "1",
                       "historical condition payload")
+                send(second, f"CONDITION-SPOOL GET-SESSION {old_nonce} 1 1 256000")
+                tail = wait_type(second, "condition-spool-get")
+                check(tail.get("ready") is True and tail.get("historical") is True and
+                      len(tail["records"]) == 1 and tail.get("hasMore") is False,
+                      "second historical page after collector restart")
+                check(tail["records"][0]["ordinal"] == "2" and
+                      tail["records"][0]["timestampNs"] == "200",
+                      "historical page continuation metadata")
                 send(second, "STOP")
                 check(second.wait(timeout=3) == 0, "second collector STOP")
             finally:
