@@ -10,6 +10,8 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
+**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了 9 张界面效果图、采集与源码映射方案、连续时间线交互及分阶段验收场景。文中的新增功能尚未发布。
+
 [M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 
 [M6 仪表盘指南与验证](docs/m6-dashboards.md) · [M5 进程排查与验证](docs/m5-processes.md) · [M4 多设备监控](docs/m4-fleet.md) · [M3 SSH 连接与 Orin 记录](docs/m3-ssh.md) · [采集器构建与预览](collector/README.md) · [M2 双架构验证](docs/m2-validation.md) · [快照协议](protocol/snapshot.proto)
