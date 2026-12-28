@@ -12,7 +12,7 @@ desktop/recording.h 和 desktop/recording.cpp 提供 RecordingWriter 与 Recordi
 2. 连续分块，每块包含类型、标志、序号、设备单调时间、载荷长度、载荷 CRC32 和原始载荷。
 3. 16 字节封存尾部，包含 EWEND1 标识和有效块数量。
 
-当前块类型为 Snapshot、FastEwf、PointJson、Config、Marker 和 Gap。原始载荷不重新编码，后续回放可以复用 LiveModel、FastHistory 和 PointGroup 的现有校验入口。
+当前块类型为 Snapshot、FastEwf、PointJson、Config、Marker、Gap 和 M13.2 的 ConditionJson。条件段是自描述 JSON，保存规则、窗口完整性和样本。其他原始载荷不重新编码，后续回放可以复用 LiveModel、FastHistory 和 PointGroup 的现有校验入口。
 
 ## 安全和恢复语义
 

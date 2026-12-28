@@ -202,7 +202,7 @@ bool RecordingReader::open(const QString &path,QString &error) {
         }
         const auto rawKind=static_cast<quint8>(all.at(offset));
         const bool known=rawKind>=quint8(RecordingKind::Snapshot) &&
-            rawKind<=quint8(RecordingKind::Gap);
+            rawKind<=quint8(RecordingKind::ConditionJson);
         if (!known) {
             // Unknown kinds are retained for forward compatibility. Their
             // payload is still CRC checked and can be skipped by old clients.

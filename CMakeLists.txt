@@ -117,6 +117,7 @@ add_library(monitor_ui STATIC
     desktop/recording.cpp
     desktop/capture_window.cpp
     desktop/conditional_point.cpp
+    desktop/conditional_recorder.cpp
     desktop/replay_source.cpp
     desktop/replay_decoder.cpp
     desktop/replay_dialog.cpp
@@ -216,6 +217,9 @@ if(BUILD_TESTING)
     add_executable(conditional_point_test tests/conditional_point_test.cpp)
     target_link_libraries(conditional_point_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME conditional_point COMMAND conditional_point_test)
+    add_executable(conditional_recorder_test tests/conditional_recorder_test.cpp)
+    target_link_libraries(conditional_recorder_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME conditional_recorder COMMAND conditional_recorder_test)
     add_executable(replay_test tests/replay_test.cpp)
     target_link_libraries(replay_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME replay COMMAND replay_test)

@@ -19,6 +19,16 @@ struct ConditionalPointRule {
     CaptureRule capture;
 };
 
+// EWREC keeps a completed conditional segment as a self-describing JSON
+// block. Integer timestamps are encoded as decimal strings so replay never
+// loses nanosecond precision in a JSON number.
+QByteArray encodeConditionalSegment(const ConditionalPointRule &rule,
+                                    const CaptureSegment &segment);
+bool decodeConditionalSegment(const QByteArray &payload,
+                              ConditionalPointRule &rule,
+                              CaptureSegment &segment,
+                              QString &error);
+
 class ConditionalPointAdapter final {
 public:
     using SegmentCallback=std::function<void(const CaptureSegment &)>;

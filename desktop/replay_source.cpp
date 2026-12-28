@@ -68,6 +68,7 @@ QString ReplaySource::kindName(RecordingKind kind) {
     case RecordingKind::Config:return QStringLiteral("配置");
     case RecordingKind::Marker:return QStringLiteral("标记");
     case RecordingKind::Gap:return QStringLiteral("缺口 Gap");
+    case RecordingKind::ConditionJson:return QStringLiteral("条件段 JSON");
     }
     return QStringLiteral("未知块");
 }

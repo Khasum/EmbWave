@@ -691,9 +691,9 @@ struct ReplayDialog::Impl : QObject {
             table->setItem(i,3,new QTableWidgetItem(QString::number(entry.payload.size())));
             table->setItem(i,4,new QTableWidgetItem(decoder.statusAt(i)));
         }
-        const auto decodeSummary=QString("快照 %1 · EWF1 %2 · 点 JSON %3 · 配置 %4 · Gap %5 · 无效 %6")
+        const auto decodeSummary=QString("快照 %1 · EWF1 %2 · 点 JSON %3 · 条件段 %4 · 配置 %5 · Gap %6 · 无效 %7")
             .arg(decoded.snapshots).arg(decoded.fastBlocks).arg(decoded.pointFrames)
-            .arg(decoded.configs).arg(decoded.gaps).arg(decoded.invalid);
+            .arg(decoded.conditionSegments).arg(decoded.configs).arg(decoded.gaps).arg(decoded.invalid);
         if (source.size()>20000) status->setText("仅显示前 20,000 个记录块。"+decodeSummary);
         else status->setText(source.statusText()+"\n"+decodeSummary);
         compare->setEnabled(decoder.frames().window().size()>=2 && decoder.frameTags().size()>=2);
@@ -732,9 +732,10 @@ struct ReplayDialog::Impl : QObject {
         QString text=QString("当前块\n序号   %1\n类型   %2\n设备时间   %3 ns\n载荷   %4 bytes\n校验   %5\n\n截至当前块的解码状态")
             .arg(entry->sequence).arg(ReplaySource::kindName(entry->kind))
             .arg(entry->deviceNs).arg(entry->payload.size()).arg(decoder.statusAt(index));
-        text+=QString("\n系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 配置 %5 · Gap %6 · 无效 %7")
+        text+=QString("\n系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 条件段 %5 · 配置 %6 · Gap %7 · 无效 %8")
             .arg(state.snapshots).arg(state.fastBlocks).arg(state.pointFrames)
-            .arg(state.pointEvents).arg(state.configs).arg(state.gaps).arg(state.invalid);
+            .arg(state.pointEvents).arg(state.conditionSegments).arg(state.configs)
+            .arg(state.gaps).arg(state.invalid);
         if (entry->kind==RecordingKind::Snapshot && state.hasSystem) {
             text+="\n\n截至当前块的系统状态\n"
                 +QString("架构   %1\n进程   %2 · 线程 %3\nCPU   %4 %\n内存   %5 GiB\n采集器   %6")
@@ -745,15 +746,16 @@ struct ReplayDialog::Impl : QObject {
                 +QString("样本 %1 · 速率 %2 Hz · 漏周期 %3\n变量 %4")
                     .arg(state.fastSamples).arg(state.fastRate,0,'f',2).arg(state.fastMissed)
                     .arg(state.fastVariables.isEmpty()?QString("—"):state.fastVariables.join("、"));
-        } else if (entry->kind==RecordingKind::Gap || entry->kind==RecordingKind::Config) {
+        } else if (entry->kind==RecordingKind::Gap || entry->kind==RecordingKind::Config ||
+                   entry->kind==RecordingKind::ConditionJson) {
             text+="\n\n原始载荷\n"+QString::fromUtf8(entry->payload).left(4096);
         }
         /* Keep the current block's summary separate from the final file summary. */
         text+="\n\n文件最终解码汇总\n"
-            +QString("系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 配置 %5 · Gap %6 · 无效 %7")
+            +QString("系统快照 %1 · EWF1 %2 · 点帧 %3 · 点事件 %4 · 条件段 %5 · 配置 %6 · Gap %7 · 无效 %8")
                 .arg(decoder.stats().snapshots).arg(decoder.stats().fastBlocks).arg(decoder.stats().pointFrames)
-                .arg(decoder.stats().pointEvents).arg(decoder.stats().configs).arg(decoder.stats().gaps)
-                .arg(decoder.stats().invalid);
+                .arg(decoder.stats().pointEvents).arg(decoder.stats().conditionSegments)
+                .arg(decoder.stats().configs).arg(decoder.stats().gaps).arg(decoder.stats().invalid);
         details->setPlainText(text);
         refreshOfflinePanels(entry->deviceNs,entry->deviceNs!=0);
     }

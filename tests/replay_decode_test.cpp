@@ -1,4 +1,5 @@
 #include "recording.h"
+#include "conditional_point.h"
 #include "replay_decoder.h"
 #include "replay_source.h"
 
@@ -57,13 +58,29 @@ int main() {
     CHECK(writer.append(RecordingKind::PointJson,6,200,QJsonDocument(pointEvents).toJson(QJsonDocument::Compact),error));
     CHECK(writer.append(RecordingKind::PointJson,7,300,QJsonDocument(unknownPoint).toJson(QJsonDocument::Compact),error));
     CHECK(writer.append(RecordingKind::Gap,8,0,"{\"dropped\":\"1\"}",error));
+    ConditionalPointRule conditionRule;
+    conditionRule.tag="A";
+    conditionRule.fieldIndex=0;
+    conditionRule.capture.comparator=CaptureComparator::CrossAbove;
+    conditionRule.capture.threshold=10;
+    CaptureSegment conditionSegment;
+    conditionSegment.triggerNs=200;
+    conditionSegment.firstNs=200;
+    conditionSegment.lastNs=200;
+    conditionSegment.preWindowComplete=false;
+    conditionSegment.postWindowComplete=false;
+    conditionSegment.reason="测试条件段";
+    conditionSegment.samples={{200,20,{}}};
+    CHECK(writer.append(RecordingKind::ConditionJson,9,200,
+                        encodeConditionalSegment(conditionRule,conditionSegment),error));
     CHECK(writer.close(error));
 
     ReplaySource source;
     CHECK(source.open(path,error));
     ReplayDecoder decoder;
     const auto stats=decoder.decode(source);
-    CHECK(stats.configs==3 && stats.fastBlocks==1 && stats.pointFrames==2 && stats.pointEvents==2 && stats.gaps==1);
+    CHECK(stats.configs==3 && stats.fastBlocks==1 && stats.pointFrames==2 && stats.pointEvents==2 &&
+          stats.gaps==1 && stats.conditionSegments==1);
     CHECK(stats.invalid==1 && decoder.fast().samples()==1 && !stats.errors.isEmpty());
     CHECK(decoder.statusAt(3).contains("有效") && decoder.statusAt(5).contains("通过"));
     CHECK(decoder.stateAt(3).fastSamples==1 && decoder.stateAt(5).pointSamples==2 &&

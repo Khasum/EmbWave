@@ -42,6 +42,12 @@ int main() {
     CHECK(adapter.acceptedEvents()==4 && segments.size()==1);
     CHECK(segments.front().triggerNs==1100 && segments.front().preWindowComplete &&
           segments.front().postWindowComplete && segments.front().samples.size()==4);
+    const auto encoded=encodeConditionalSegment(rule,segments.front());
+    ConditionalPointRule decodedRule;
+    CaptureSegment decodedSegment;
+    CHECK(decodeConditionalSegment(encoded,decodedRule,decodedSegment,error));
+    CHECK(decodedRule.tag=="C" && decodedRule.fieldIndex==0 &&
+          decodedSegment.triggerNs==1100 && decodedSegment.samples.size()==4);
 
     // Null or malformed numeric values are unknown and do not trigger.
     adapter.reset();

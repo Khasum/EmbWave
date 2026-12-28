@@ -1,4 +1,5 @@
 #include "replay_decoder.h"
+#include "conditional_point.h"
 
 #include <algorithm>
 #include <QJsonArray>
@@ -84,6 +85,19 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
             }
             break;
         }
+        case RecordingKind::ConditionJson: {
+            ConditionalPointRule rule;
+            CaptureSegment segment;
+            if (decodeConditionalSegment(entry.payload,rule,segment,error)) {
+                ++stats_.conditionSegments;
+                status="条件段有效 · "+rule.tag;
+            } else {
+                ++stats_.invalid;
+                status=invalidText("条件段",error);
+                stats_.errors.append(QString("序号 %1 · %2").arg(entry.sequence).arg(status));
+            }
+            break;
+        }
         case RecordingKind::Gap:
             ++stats_.gaps;
             status="缺口已保留，不用零值填补";
@@ -99,6 +113,7 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
         state.pointFrames=stats_.pointFrames;
         state.pointEvents=stats_.pointEvents;
         state.pointSamples=stats_.pointSamples;
+        state.conditionSegments=stats_.conditionSegments;
         state.configs=stats_.configs;
         state.gaps=stats_.gaps;
         state.invalid=stats_.invalid;

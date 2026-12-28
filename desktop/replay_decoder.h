@@ -19,6 +19,7 @@ struct ReplayDecodeStats {
     int pointFrames=0;
     int pointEvents=0;
     int pointSamples=0;
+    int conditionSegments=0;
     int configs=0;
     int gaps=0;
     int invalid=0;
@@ -28,7 +29,7 @@ struct ReplayDecodeStats {
 
 struct ReplayEntryState {
     int snapshots=0,fastBlocks=0,pointFrames=0,pointEvents=0,pointSamples=0;
-    int configs=0,gaps=0,invalid=0;
+    int configs=0,conditionSegments=0,gaps=0,invalid=0;
     quint64 fastSamples=0,fastMissed=0,processCount=0,threadCount=0;
     double fastRate=0,cpu=0,memoryGB=0;
     QString arch,collectorVersion;

@@ -21,7 +21,8 @@ enum class RecordingKind : quint8 {
     PointJson = 3,
     Config = 4,
     Marker = 5,
-    Gap = 6
+    Gap = 6,
+    ConditionJson = 7
 };
 
 struct RecordingEntry {
