@@ -1,4 +1,5 @@
 #include "debug_page.h"
+#include "debug_recovery.h"
 #include "fast_history.h"
 #include "point_panel.h"
 #include "source_view.h"
@@ -102,8 +103,12 @@ struct Feed {
 struct DebugPage::Impl : QObject {
     DebugPage *page;
     QPointer<Session> device,owner;
+    QPointer<Session> recoveryDevice;
     QString connectionId,buildId,diagnostics,identity;
     ProcessKey key;
+    ProcessKey recoveryKey;
+    QString recoveryIdentity,recoveryBuildId;
+    DebugRecoveryIdentity expectedRecovery;
     QThread *worker=nullptr;
     QTimer refresh;
     QElapsedTimer timingAge;
@@ -114,6 +119,7 @@ struct DebugPage::Impl : QObject {
     std::optional<FastHistory> frozen;
     quint32 revision=0;
     bool ended=true,dirty=false,single=false;
+    bool recoveryPending=false,recoveryLaunching=false;
     int cursor=0;
     qint64 markers[2]{-1,-1};
 
@@ -324,6 +330,37 @@ struct DebugPage::Impl : QObject {
                 targets->addItem(QString("%1   ·   %2").arg(p.pid).arg(p.name),processId(p));
         }
         targets->setCurrentIndex(targets->findData(previous));
+    }
+
+    void attemptRecovery() {
+        if (!recoveryPending || recoveryLaunching || owner || connection ||
+            !recoveryDevice || !recoveryDevice->device().online || point->busy()) return;
+        if (device!=recoveryDevice) return;
+        SshConfig config;
+        if (!recoveryDevice->debugConfig(recoveryKey,config)) {
+            recoveryPending=false;
+            recoveryDevice=nullptr;
+            expectedRecovery={};
+            hint->setText("设备已恢复，但目标进程身份已变化，未自动重建调试通道。请重新选择进程。");
+            return;
+        }
+        if (recoveryBuildId.isEmpty()) {
+            recoveryPending=false;
+            recoveryDevice=nullptr;
+            expectedRecovery={};
+            hint->setText("设备已恢复，但旧调试通道没有可核对的 Build ID，未自动重建。请重新选择进程。");
+            return;
+        }
+        recoveryLaunching=true;
+        const auto session=recoveryDevice;
+        const auto process=recoveryKey;
+        const auto name=recoveryIdentity;
+        recoveryPending=false;
+        recoveryDevice=nullptr;
+        expectedRecovery={process,recoveryBuildId};
+        start(session,process,name);
+        recoveryLaunching=false;
+        hint->setText("设备连接已恢复，正在重建调试通道。采集点和 Watch 订阅需要重新确认，历史条件段可手动发现。");
     }
     QWidget *watchPane() {
         auto *pane=new QWidget;
@@ -616,7 +653,14 @@ struct DebugPage::Impl : QObject {
             hint->setText("无法确认目标进程。请选择在线、未退出且身份已确认的进程。");
             return;
         }
+        const bool autoRecovery=recoveryLaunching;
         retire();
+        recoveryPending=false;
+        recoveryLaunching=false;
+        recoveryDevice=nullptr;
+        recoveryIdentity.clear();
+        recoveryBuildId.clear();
+        if (!autoRecovery) expectedRecovery={};
         owner=s;connectionId=s->device().sessionId;
         key=process;identity=name;
         target->setText(name);
@@ -685,16 +729,30 @@ struct DebugPage::Impl : QObject {
         }
         auto obj=QJsonDocument::fromJson(bytes.toByteArray()).object();
         const auto kind=obj["type"].toString();
-        if (kind=="info") lastInfoConfig=bytes.toByteArray();
-        if (kind=="catalog") lastCatalogConfig=bytes.toByteArray();
-        if (page->rawConfig && (kind=="info" || kind=="catalog" || kind=="error"))
-            page->rawConfig(owner,bytes.toByteArray());
         if (kind=="info") {
+            const auto incomingBuild=obj["buildId"].toString().left(128);
+            if (expectedRecovery.process.pid &&
+                !sameDebugRecoveryIdentity(expectedRecovery,{key,incomingBuild})) {
+                expectedRecovery={};
+                return finish("自动恢复检测到 Build ID 改变，未重建旧调试会话。");
+            }
+            expectedRecovery={};
+            lastInfoConfig=bytes.toByteArray();
+            if (page->rawConfig) page->rawConfig(owner,bytes.toByteArray());
             readMeta(obj);
             hint->setText(obj["symbolNote"].toString().left(160)+"  ·  正在检查只读通道");
         } else if (kind=="catalog") {
+            const auto incomingBuild=obj["buildId"].toString().left(128);
+            if (expectedRecovery.process.pid &&
+                !sameDebugRecoveryIdentity(expectedRecovery,{key,incomingBuild})) {
+                expectedRecovery={};
+                return finish("自动恢复检测到 Build ID 改变，未重建旧调试会话。");
+            }
+            expectedRecovery={};
             if (obj["buildId"].toString()!=buildId && !buildId.isEmpty())
                 return finish("诊断后目标映像改变，请重新选择进程");
+            lastCatalogConfig=bytes.toByteArray();
+            if (page->rawConfig) page->rawConfig(owner,bytes.toByteArray());
             if (diagnostics.isEmpty()) readMeta(obj);
             if (!live.catalog(obj)) return finish("高速协议或变量目录不兼容。请更新设备端授权启动器，或使用原有变量波形。");
             QSignalBlocker guard(vars);
@@ -709,6 +767,7 @@ struct DebugPage::Impl : QObject {
             hint->setText("已连接 · 勾选 Watch 变量进行周期采样，或在源码中选择一条指令设置采集点。");
             controls();
         } else if (kind=="error") {
+            if (page->rawConfig) page->rawConfig(owner,bytes.toByteArray());
             if (diagnostics.isEmpty()) readMeta(obj);
             finish("周期观察已停止 · "+obj["message"].toString().left(350));
         } else if (kind!="idle") finish("未知的采集响应，已停止");
@@ -716,6 +775,14 @@ struct DebugPage::Impl : QObject {
 
     void drain() {
         if (connection && (!owner || owner->device().sessionId!=connectionId || !owner->device().online)) {
+            if (owner && (owner->device().sessionId!=connectionId || !owner->device().online) &&
+                !buildId.isEmpty()) {
+                recoveryDevice=owner;
+                recoveryKey=key;
+                recoveryIdentity=identity;
+                recoveryBuildId=buildId;
+                recoveryPending=true;
+            }
             point->disconnectTarget();
             if (!ended) finish("原连接已结束，历史已冻结。请重新选择进程。");
             connection->retired=true;
@@ -723,6 +790,7 @@ struct DebugPage::Impl : QObject {
             connection.reset();
             controls();
         }
+        if (!connection && !owner && recoveryPending) attemptRecovery();
         if (ended || !feed) return;
         QList<QByteArray> incoming;
         QString result;
@@ -799,6 +867,12 @@ void DebugPage::closeSession() {
     impl_->finish("已停止");
     impl_->retire();
     impl_->owner=nullptr;
+    impl_->recoveryPending=false;
+    impl_->recoveryLaunching=false;
+    impl_->recoveryDevice=nullptr;
+    impl_->recoveryIdentity.clear();
+    impl_->recoveryBuildId.clear();
+    impl_->expectedRecovery={};
     impl_->source->clearTarget();
     impl_->buildId.clear();
     impl_->diagnostics.clear();
