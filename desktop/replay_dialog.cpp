@@ -1,6 +1,7 @@
 #include "replay_dialog.h"
 #include "replay_decoder.h"
 #include "replay_source.h"
+#include "frame_compare_panel.h"
 #include "frame_timeline.h"
 #include "watch_chart.h"
 
@@ -37,6 +38,8 @@ struct ReplayDialog::Impl : QObject {
     QLineEdit *time=new QLineEdit;
     QPushButton *previous=new QPushButton("上一条");
     QPushButton *next=new QPushButton("下一条");
+    QPushButton *compare=new QPushButton("双帧对比…");
+    std::unique_ptr<PointGroup> compareGroup;
 
     explicit Impl(ReplayDialog *d,QString p):QObject(d),dialog(d),path(std::move(p)) {
         dialog->setWindowTitle("EmbWave · 离线录制");
@@ -90,6 +93,10 @@ struct ReplayDialog::Impl : QObject {
         auto *bar=new QHBoxLayout;
         bar->addWidget(previous);
         bar->addWidget(next);
+        compare->setObjectName("replayFrameCompare");
+        compare->setToolTip("比较已重建帧的阶段时间和变量值");
+        compare->setEnabled(false);
+        bar->addWidget(compare);
         bar->addWidget(new QLabel("定位设备时间"));
         time->setPlaceholderText("例如 1000000000");
         bar->addWidget(time,1);
@@ -132,6 +139,20 @@ struct ReplayDialog::Impl : QObject {
                 ns=row->hits.at(lane).front().ns;
             if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
         };
+        connect(compare,&QPushButton::clicked,this,[this] {
+            const auto rows=decoder.frames().window();
+            if (!compareGroup || rows.size()<2) return;
+            FrameCompareDialog dialogCompare(dialog,*compareGroup,rows,decoder.frameTags());
+            dialogCompare.locate=[this](quint64 id,int zero) {
+                const auto *row=decoder.frames().find(id);
+                if (!row) return;
+                quint64 ns=row->firstNs;
+                if (zero>=0 && zero<row->hits.size() && row->hits.at(zero).size()==1)
+                    ns=row->hits.at(zero).front().ns;
+                if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
+            };
+            dialogCompare.exec();
+        });
         QString error;
         if (!source.open(path,error)) {
             metadata->setText("无法打开录制文件");
@@ -143,6 +164,7 @@ struct ReplayDialog::Impl : QObject {
         }
         const auto &m=source.metadata();
         const auto decoded=decoder.decode(source,m["arch"].toString());
+        compareGroup=std::make_unique<PointGroup>(decoder.pointGroup());
         metadata->setText(QString("文件   %1\n会话   %2\n架构   %3\n记录块   %4 · 有设备时间 %5")
             .arg(path,m["sessionId"].toString("—"),m["arch"].toString("—"))
             .arg(source.size()).arg(source.timedEntryCount()));
@@ -160,6 +182,7 @@ struct ReplayDialog::Impl : QObject {
             .arg(decoded.configs).arg(decoded.gaps).arg(decoded.invalid);
         if (source.size()>20000) status->setText("仅显示前 20,000 个记录块。"+decodeSummary);
         else status->setText(source.statusText()+"\n"+decodeSummary);
+        compare->setEnabled(decoder.frames().window().size()>=2 && decoder.frameTags().size()>=2);
         refreshOfflinePanels(source.size()>0 ? source.entries().first().deviceNs : 0,false);
         previous->setEnabled(false);
         next->setEnabled(source.size()>0);

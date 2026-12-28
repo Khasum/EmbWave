@@ -29,6 +29,7 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
     pointFieldsReady_.clear();
     pointHistories_.clear();
     pointSites_.clear();
+    pointFieldsCatalog_.clear();
     frameLaneSpecs_.clear();
     frames_=FrameHistory{};
     frameTags_.clear();
@@ -187,6 +188,7 @@ bool ReplayDecoder::applyConfig(const QJsonObject &object,QString &status) {
     }
     if (type=="point-config") {
         pointSites_.clear();
+        pointFieldsCatalog_.clear();
         QHash<QString,QString> sites;
         if (object.value("sites").isArray()) {
             QSet<QString> seen;
@@ -296,6 +298,7 @@ bool ReplayDecoder::applyPoint(const QJsonObject &object,QString &status) {
                 return false;
             }
             pointFields_[it.key()]=ids.size();
+            pointFieldsCatalog_[it.key()]=fields;
             pointFieldsReady_.insert(it.key());
             matched=true;
         }
@@ -384,6 +387,34 @@ bool ReplayDecoder::rebuildFrames() {
         .arg(frameTags_.size()).arg(frames_.window().size());
     if (frames_.invalid()) frameStatus_+=QString(" · %1 条事件缺少可用业务键").arg(frames_.invalid());
     return true;
+}
+
+PointGroup ReplayDecoder::pointGroup() const {
+    PointGroup group;
+    QSet<QString> tagSet;
+    for (auto it=pointHistories_.cbegin();it!=pointHistories_.cend();++it) tagSet.insert(it.key());
+    for (auto it=pointFieldsCatalog_.cbegin();it!=pointFieldsCatalog_.cend();++it) tagSet.insert(it.key());
+    for (const auto &tag:frameTags_) tagSet.insert(tag);
+    QStringList tags=tagSet.values();
+    std::sort(tags.begin(),tags.end());
+    for (const auto &tag:tags) {
+        PointTrack track;
+        track.enabled=true;
+        track.catalogued=true;
+        track.fields=pointFieldsCatalog_.value(tag);
+        const auto selected=pointSelectedIds_.value(tag);
+        for (const auto id:selected) {
+            const auto field=std::find_if(track.fields.cbegin(),track.fields.cend(),
+                [id](const PointField &candidate){return candidate.id==id;});
+            if (field!=track.fields.cend()) track.chosen.append(*field);
+        }
+        track.capture=track.chosen;
+        const auto history=pointHistories_.constFind(tag);
+        if (history!=pointHistories_.cend()) track.history=history.value();
+        group.tracks[tag]=std::move(track);
+    }
+    group.frames=frames_;
+    return group;
 }
 
 } // namespace monitor

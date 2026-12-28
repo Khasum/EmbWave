@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -71,7 +72,9 @@ int main(int argc,char **argv) {
     auto *watch=dialog.findChild<QWidget *>("replayWatchChart");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
     auto *timeline=dialog.findChild<QWidget *>("replayFrameTimeline");
-    CHECK(watch && points && timeline && points->columnCount()==7 && points->rowCount()==0);
+    auto *compare=dialog.findChild<QPushButton *>("replayFrameCompare");
+    CHECK(watch && points && timeline && compare && !compare->isEnabled() &&
+          points->columnCount()==7 && points->rowCount()==0);
     dialog.show();
     app.processEvents();
     CHECK(details->toPlainText().contains("截至当前块"));

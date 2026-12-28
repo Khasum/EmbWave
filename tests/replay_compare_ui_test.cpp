@@ -1,0 +1,87 @@
+#include "frame_compare_panel.h"
+#include "recording.h"
+#include "replay_decoder.h"
+#include "replay_dialog.h"
+#include "replay_source.h"
+
+#include <QApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QTemporaryDir>
+#include <cstdio>
+
+using namespace monitor;
+
+#define CHECK(x) do { \
+    if (!(x)) { std::fprintf(stderr,"replay compare UI assertion at %d: %s\n",__LINE__,#x); return 1; } \
+} while (false)
+
+static QByteArray json(const QJsonObject &object) {
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+static QJsonObject locals(quint64 offset) {
+    return QJsonObject{{"type","locals"},{"buildId","build1"},
+                       {"offset",QString::number(offset)},
+                       {"fields",QJsonArray{
+                           QJsonObject{{"id",0},{"name","frame_id"},{"type","uint64"},
+                                        {"location","stack+0"},{"reason",""},
+                                        {"kind","u"},{"bytes",8}}}},
+                       {"note",""}};
+}
+
+static QJsonObject events(const QString &tag,const QJsonArray &rows) {
+    return QJsonObject{{"type","events"},{"tag",tag},{"hits","2"},
+                       {"lost","0"},{"throttle","0"},{"events",rows}};
+}
+
+int main(int argc,char **argv) {
+    QApplication app(argc,argv);
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const auto path=dir.filePath("compare.ewr");
+    QString error;
+    RecordingWriter writer;
+    CHECK(writer.open(path,QJsonObject{{"arch","x86_64"}},error));
+    const QJsonObject pointConfig{{"type","point-config"},{"buildId","build1"},
+        {"command","GROUP build1 A:1:123:16:1:0 B:2:124:20:1:0"}};
+    const QJsonObject frameConfig{{"type","frame-config"},{"version",1},
+        {"buildId","build1"},{"lanes",QJsonArray{
+            QJsonObject{{"tag","A"},{"keyId",0},{"qualifierId",-1}},
+            QJsonObject{{"tag","B"},{"keyId",0},{"qualifierId",-1}}}}};
+    CHECK(writer.append(RecordingKind::Config,1,0,json(pointConfig),error));
+    CHECK(writer.append(RecordingKind::PointJson,2,0,json(locals(16)),error));
+    CHECK(writer.append(RecordingKind::PointJson,3,0,json(locals(20)),error));
+    CHECK(writer.append(RecordingKind::Config,4,0,json(frameConfig),error));
+    CHECK(writer.append(RecordingKind::PointJson,5,100,json(events("A",QJsonArray{
+        QJsonArray{QStringLiteral("100"),1,QJsonArray{"42"}},
+        QJsonArray{QStringLiteral("200"),1,QJsonArray{"43"}}})),error));
+    CHECK(writer.append(RecordingKind::PointJson,6,110,json(events("B",QJsonArray{
+        QJsonArray{QStringLiteral("110"),2,QJsonArray{"42"}},
+        QJsonArray{QStringLiteral("220"),2,QJsonArray{"43"}}})),error));
+    CHECK(writer.close(error));
+
+    ReplaySource source;
+    CHECK(source.open(path,error));
+    ReplayDecoder decoder;
+    decoder.decode(source);
+    const auto rows=decoder.frames().window();
+    CHECK(rows.size()==2);
+    FrameCompareDialog dialog(nullptr,decoder.pointGroup(),rows,decoder.frameTags());
+    auto *table=dialog.findChild<QTableWidget *>("frameCompareTable");
+    CHECK(table && table->rowCount()==4);
+    bool sawStage=false,sawVariable=false;
+    for (int i=0;i<table->rowCount();++i) {
+        const auto text=table->item(i,0)->text();
+        sawStage|=text=="B";
+        sawVariable|=text=="A.frame_id";
+    }
+    CHECK(sawStage && sawVariable);
+    ReplayDialog replay(path);
+    auto *button=replay.findChild<QPushButton *>("replayFrameCompare");
+    CHECK(button && button->isEnabled());
+    return 0;
+}
