@@ -69,9 +69,12 @@ int main(int argc,char **argv) {
     CHECK(tabs->count()==3 && tabs->tabText(1).contains("Watch") && tabs->tabText(2).contains("采集点"));
     auto *watch=dialog.findChild<QWidget *>("replayWatchChart");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
-    CHECK(watch && points && points->rowCount()==2);
+    CHECK(watch && points && points->rowCount()==0);
     dialog.show();
     app.processEvents();
     CHECK(details->toPlainText().contains("截至当前块"));
+    table->selectRow(6);
+    app.processEvents();
+    CHECK(points->rowCount()==2);
     return 0;
 }

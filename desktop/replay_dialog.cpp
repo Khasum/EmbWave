@@ -136,7 +136,7 @@ struct ReplayDialog::Impl : QObject {
             .arg(decoded.configs).arg(decoded.gaps).arg(decoded.invalid);
         if (source.size()>20000) status->setText("仅显示前 20,000 个记录块。"+decodeSummary);
         else status->setText(source.statusText()+"\n"+decodeSummary);
-        refreshOfflinePanels(source.size()>0 ? source.entries().first().deviceNs : 0);
+        refreshOfflinePanels(source.size()>0 ? source.entries().first().deviceNs : 0,false);
         previous->setEnabled(false);
         next->setEnabled(source.size()>0);
         if (source.size()>0) {
@@ -151,6 +151,7 @@ struct ReplayDialog::Impl : QObject {
         for (int i=0;i<table->rowCount();++i)
             if (table->item(i,0)->text()==QString::number(sequence)) {row=i;break;}
         if (row>=0) {
+            source.seekIndex(row);
             table->selectRow(row);
             table->scrollToItem(table->item(row,0),QAbstractItemView::PositionAtCenter);
         }
@@ -188,13 +189,13 @@ struct ReplayDialog::Impl : QObject {
                 .arg(decoder.stats().pointEvents).arg(decoder.stats().configs).arg(decoder.stats().gaps)
                 .arg(decoder.stats().invalid);
         details->setPlainText(text);
-        refreshOfflinePanels(entry->deviceNs);
+        refreshOfflinePanels(entry->deviceNs,entry->deviceNs!=0);
     }
 
-    void refreshOfflinePanels(quint64 currentNs) {
+    void refreshOfflinePanels(quint64 currentNs,bool useCurrentTime) {
         const auto &history=decoder.fast();
-        const qint64 endUs=currentNs ? qint64(currentNs/1000) : history.lastUs();
-        const auto traces=history.traces(endUs,10000,800);
+        const qint64 endUs=currentNs ? qint64(currentNs/1000) : (useCurrentTime?history.lastUs():0);
+        const auto traces=endUs ? history.traces(endUs,10000,800) : QList<WatchTrace>{};
         watchChart->setData(traces,10000);
         watchChart->setViewport(endUs);
         watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 变量 %4")
@@ -215,6 +216,7 @@ struct ReplayDialog::Impl : QObject {
             if (historyIt==decoder.pointHistories().cend()) continue;
             const auto &events=historyIt.value().events();
             for (const auto &event:events) {
+                if (!useCurrentTime) continue;
                 if (currentNs && event.ns>currentNs) continue;
                 if (rows>=maxRows) break;
                 pointTable->insertRow(rows);
