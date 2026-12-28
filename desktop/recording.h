@@ -6,6 +6,10 @@
 #include <QList>
 #include <QString>
 #include <QtGlobal>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 namespace monitor {
 
@@ -69,6 +73,43 @@ private:
     QJsonObject metadata_;
     QList<RecordingEntry> entries_;
     bool sealed_=false,truncated_=false,corrupt_=false;
+};
+
+// The producer path only copies a bounded item into memory. File I/O runs on
+// a dedicated thread, so a slow disk cannot stall SSH or point-event parsing.
+class RecordingQueue final {
+public:
+    RecordingQueue() = default;
+    ~RecordingQueue();
+    RecordingQueue(const RecordingQueue &) = delete;
+    RecordingQueue &operator=(const RecordingQueue &) = delete;
+
+    bool start(const QString &path,const QJsonObject &metadata,QString &error);
+    bool enqueue(RecordingKind kind,quint64 sequence,quint64 deviceNs,
+                 const QByteArray &payload,quint8 flags=0);
+    bool stop(QString &error);
+    quint64 dropped() const;
+    QString failure() const;
+    static constexpr qsizetype maxItems=2048;
+    static constexpr qsizetype maxBytes=64*1024*1024;
+
+private:
+    struct Item {
+        RecordingKind kind;
+        quint8 flags;
+        quint64 sequence,deviceNs;
+        QByteArray payload;
+    };
+    void run(QString path,QJsonObject metadata);
+    mutable std::mutex mutex_;
+    std::condition_variable wake_,started_;
+    std::deque<Item> queue_;
+    qsizetype queuedBytes_=0;
+    quint64 dropped_=0;
+    bool stopping_=false,startedDone_=false,active_=false,failed_=false;
+    QString failure_;
+    std::thread worker_;
+    RecordingWriter writer_;
 };
 
 } // namespace monitor

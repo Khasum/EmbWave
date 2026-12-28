@@ -235,4 +235,123 @@ int RecordingReader::lowerBoundDeviceNs(quint64 deviceNs) const {
     return low;
 }
 
+RecordingQueue::~RecordingQueue() {
+    QString ignored;
+    stop(ignored);
+}
+
+bool RecordingQueue::start(const QString &path,const QJsonObject &metadata,QString &error) {
+    error.clear();
+    std::unique_lock lock(mutex_);
+    if (worker_.joinable() || active_) {
+        error=QStringLiteral("录制队列已经启动");
+        return false;
+    }
+    queue_.clear();
+    queuedBytes_=0;
+    dropped_=0;
+    stopping_=false;
+    startedDone_=false;
+    active_=false;
+    failed_=false;
+    failure_.clear();
+    worker_=std::thread(&RecordingQueue::run,this,path,metadata);
+    started_.wait(lock,[this]{return startedDone_;});
+    if (failed_) {
+        error=failure_;
+        lock.unlock();
+        worker_.join();
+        return false;
+    }
+    return true;
+}
+
+void RecordingQueue::run(QString path,QJsonObject metadata) {
+    QString error;
+    if (!writer_.open(path,metadata,error)) {
+        std::lock_guard guard(mutex_);
+        failed_=true;
+        failure_=error;
+        startedDone_=true;
+        wake_.notify_all();
+        started_.notify_all();
+        return;
+    }
+    {
+        std::lock_guard guard(mutex_);
+        active_=true;
+        startedDone_=true;
+    }
+    started_.notify_all();
+    for (;;) {
+        Item item{};
+        {
+            std::unique_lock lock(mutex_);
+            wake_.wait(lock,[this]{return stopping_ || !queue_.empty();});
+            if (queue_.empty() && stopping_) break;
+            item=std::move(queue_.front());
+            queue_.pop_front();
+            queuedBytes_-=item.payload.size();
+        }
+        if (!writer_.append(item.kind,item.sequence,item.deviceNs,item.payload,error,item.flags)) {
+            std::lock_guard guard(mutex_);
+            failed_=true;
+            failure_=error;
+            queue_.clear();
+            queuedBytes_=0;
+            stopping_=true;
+            break;
+        }
+    }
+    if (!failed_ && !writer_.close(error)) {
+        std::lock_guard guard(mutex_);
+        failed_=true;
+        failure_=error;
+    }
+    std::lock_guard guard(mutex_);
+    active_=false;
+    wake_.notify_all();
+}
+
+bool RecordingQueue::enqueue(RecordingKind kind,quint64 sequence,quint64 deviceNs,
+                             const QByteArray &payload,quint8 flags) {
+    std::lock_guard lock(mutex_);
+    if (!active_ || stopping_ || failed_ || payload.size()>maxBytes ||
+        queue_.size()>=maxItems || queuedBytes_+payload.size()>maxBytes) {
+        ++dropped_;
+        return false;
+    }
+    queue_.push_back({kind,flags,sequence,deviceNs,payload});
+    queuedBytes_+=payload.size();
+    wake_.notify_one();
+    return true;
+}
+
+bool RecordingQueue::stop(QString &error) {
+    error.clear();
+    {
+        std::lock_guard lock(mutex_);
+        if (!worker_.joinable()) {
+            error=failure_;
+            return !failed_;
+        }
+        stopping_=true;
+    }
+    wake_.notify_one();
+    worker_.join();
+    std::lock_guard lock(mutex_);
+    error=failure_;
+    return !failed_;
+}
+
+quint64 RecordingQueue::dropped() const {
+    std::lock_guard lock(mutex_);
+    return dropped_;
+}
+
+QString RecordingQueue::failure() const {
+    std::lock_guard lock(mutex_);
+    return failure_;
+}
+
 } // namespace monitor

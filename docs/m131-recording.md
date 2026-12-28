@@ -1,6 +1,6 @@
 # M13.1 录制基础层
 
-当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器和读取校验，录制按钮、异步队列、三条实时数据链路接入以及离线回放页面仍待后续提交。
+当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验和有界异步写入队列，录制按钮、三条实时数据链路接入以及离线回放页面仍待后续提交。
 
 ## 已实现的容器
 
@@ -24,6 +24,10 @@ desktop/recording.h 和 desktop/recording.cpp 提供 RecordingWriter 与 Recordi
 - QSaveFile 负责正常停止时的原子提交。写入失败会取消临时文件，不覆盖已有正式文件。
 - 容器只保存调用方提供的元数据和原始载荷，不写入密码、私钥、源码或 ELF 文件。
 
+## 异步写入队列
+
+RecordingQueue 使用独立线程写入 RecordingWriter。生产者只复制载荷到有界队列，队列上限为 2,048 块和 64 MiB。队列满、载荷过大或磁盘写入失败时返回失败并累计 dropped，业务通道不会等待磁盘。当前还没有把 dropped 自动编码为 Gap 块，实时链路接入时必须补上这一步。
+
 ## 时间索引
 
 RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBoundDeviceNs() 可定位第一个设备时间不小于目标值的块。索引按写入顺序保存，真实回放接入时还需要结合各通道的序号和配置块。
@@ -40,4 +44,4 @@ RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBo
 
 ## 验证
 
-Windows Release 下非集成 ctest 为 24/24 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏和未知版本拒绝。WSL2 的 Linux 采集器回归为 16/16 通过，本基础层尚未在 ARM64 Orin 上运行。Orin 当前 SSH 连接超时。
+Windows Release 下非集成 ctest 为 24/24 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝和异步队列封存。WSL2 的 Linux 采集器回归为 16/16 通过，本基础层尚未在 ARM64 Orin 上运行。Orin 当前 SSH 连接超时。

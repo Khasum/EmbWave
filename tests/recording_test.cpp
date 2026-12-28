@@ -76,5 +76,19 @@ int main() {
     RecordingReader unknown;
     CHECK(!unknown.open(wrong,error));
     CHECK(error.contains("版本"));
+
+    const auto queued=dir.filePath("queued.ewr");
+    RecordingQueue queue;
+    CHECK(queue.start(queued,QJsonObject{{"mode","async"}},error));
+    for (quint64 i=1;i<=6;++i)
+        CHECK(queue.enqueue(RecordingKind::Marker,i,i*100,"marker"));
+    CHECK(queue.stop(error));
+    RecordingReader queuedReader;
+    CHECK(queuedReader.open(queued,error) && queuedReader.sealed());
+    CHECK(queuedReader.entries().size()==6 && queue.dropped()==0);
+
+    RecordingQueue invalid;
+    CHECK(!invalid.start(dir.filePath("missing/subdir/out.ewr"),{},error));
+    CHECK(error.contains("创建") || error.contains("打开"));
     return 0;
 }
