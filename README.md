@@ -30,7 +30,7 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
-**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。离线回放仍在规划中。
+**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。M13.1 已开始录制容器基础层，实时录制入口和离线回放仍在开发中。
 
 [M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 

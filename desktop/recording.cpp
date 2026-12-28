@@ -1,0 +1,238 @@
+#include "recording.h"
+
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QtEndian>
+#include <algorithm>
+
+namespace monitor {
+namespace {
+constexpr int headerSize=20;
+constexpr int chunkHeaderSize=28;
+constexpr int footerSize=16;
+constexpr quint16 formatVersion=1;
+constexpr quint32 maxMetadata=4*1024*1024;
+constexpr quint32 maxPayload=64*1024*1024;
+const QByteArray headerMagic("EWREC1V1",8);
+const QByteArray footerMagic("EWEND1V1",8);
+
+template<class T> void put(QByteArray &out,int offset,T value) {
+    qToLittleEndian<T>(value,reinterpret_cast<uchar *>(out.data()+offset));
+}
+
+template<class T> T get(const QByteArray &bytes,int offset) {
+    return qFromLittleEndian<T>(reinterpret_cast<const uchar *>(bytes.constData()+offset));
+}
+
+bool writeAll(QSaveFile &file,const QByteArray &bytes) {
+    qsizetype offset=0;
+    while (offset<bytes.size()) {
+        const auto written=file.write(bytes.constData()+offset,bytes.size()-offset);
+        if (written<=0) return false;
+        offset+=written;
+    }
+    return true;
+}
+}
+
+class RecordingWriter::File final : public QSaveFile {
+public:
+    explicit File(const QString &path):QSaveFile(path) {}
+};
+
+RecordingWriter::~RecordingWriter() {cancel();}
+
+quint32 RecordingWriter::crc32(QByteArrayView bytes) {
+    quint32 crc=0xffffffffu;
+    for (const auto byte:bytes) {
+        crc^=quint32(static_cast<unsigned char>(byte));
+        for (int bit=0;bit<8;++bit)
+            crc=(crc&1)?(crc>>1)^0xedb88320u:crc>>1;
+    }
+    return ~crc;
+}
+
+bool RecordingWriter::open(const QString &path,const QJsonObject &metadata,QString &error) {
+    error.clear();
+    if (file_) {error="录制已经打开";return false;}
+    const auto encoded=QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+    if (encoded.size()>int(maxMetadata)) {error="录制元数据过大";return false;}
+    auto *file=new File(path);
+    if (!file->open(QIODevice::WriteOnly|QIODevice::Truncate)) {
+        error="无法创建录制文件 · "+file->errorString();
+        delete file;
+        return false;
+    }
+    QByteArray header(headerSize,Qt::Uninitialized);
+    std::copy(headerMagic.cbegin(),headerMagic.cend(),header.begin());
+    put<quint16>(header,8,formatVersion);
+    put<quint16>(header,10,0);
+    put<quint32>(header,12,quint32(encoded.size()));
+    put<quint32>(header,16,crc32(encoded));
+    if (!writeAll(*file,header) || !writeAll(*file,encoded)) {
+        error="无法写入录制文件 · "+file->errorString();
+        file->cancelWriting();
+        delete file;
+        return false;
+    }
+    file_=file;
+    path_=path;
+    records_=0;
+    return true;
+}
+
+bool RecordingWriter::writeRecord(RecordingKind kind,quint8 flags,quint64 sequence,
+                                  quint64 deviceNs,const QByteArray &payload,QString &error) {
+    if (!file_) {error="录制尚未打开";return false;}
+    if (payload.size()>int(maxPayload)) {error="录制块过大";return false;}
+    QByteArray header(chunkHeaderSize,Qt::Uninitialized);
+    header[0]=char(kind);
+    header[1]=char(flags);
+    put<quint16>(header,2,0);
+    put<quint64>(header,4,sequence);
+    put<quint64>(header,12,deviceNs);
+    put<quint32>(header,20,quint32(payload.size()));
+    put<quint32>(header,24,crc32(payload));
+    if (!writeAll(*file_,header) || !writeAll(*file_,payload)) {
+        error="录制写入失败 · "+file_->errorString();
+        return false;
+    }
+    return true;
+}
+
+bool RecordingWriter::append(RecordingKind kind,quint64 sequence,quint64 deviceNs,
+                             const QByteArray &payload,QString &error,quint8 flags) {
+    if (!writeRecord(kind,flags,sequence,deviceNs,payload,error)) return false;
+    ++records_;
+    return true;
+}
+
+bool RecordingWriter::close(QString &error) {
+    error.clear();
+    if (!file_) return true;
+    QByteArray footer(footerSize,Qt::Uninitialized);
+    std::copy(footerMagic.cbegin(),footerMagic.cend(),footer.begin());
+    put<quint64>(footer,8,records_);
+    const bool written=writeAll(*file_,footer) && file_->flush();
+    if (!written || !file_->commit()) {
+        error="录制封存失败 · "+file_->errorString();
+        file_->cancelWriting();
+        delete file_;
+        file_=nullptr;
+        return false;
+    }
+    delete file_;
+    file_=nullptr;
+    return true;
+}
+
+void RecordingWriter::cancel() {
+    if (!file_) return;
+    file_->cancelWriting();
+    delete file_;
+    file_=nullptr;
+}
+
+bool RecordingReader::open(const QString &path,QString &error) {
+    metadata_={};
+    entries_.clear();
+    sealed_=truncated_=corrupt_=false;
+    error.clear();
+    QFileInfo info(path);
+    if (!info.exists() || !info.isFile() || info.size()<headerSize) {
+        error="录制文件不存在或头部不完整";
+        return false;
+    }
+    constexpr qint64 maxFile=2LL*1024*1024*1024;
+    if (info.size()>maxFile) {error="录制文件超过 2 GiB 上限";return false;}
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {error="无法打开录制文件 · "+file.errorString();return false;}
+    const auto all=file.readAll();
+    if (all.size()<headerSize || all.left(8)!=headerMagic) {error="录制格式不是 EWREC1";return false;}
+    if (get<quint16>(all,8)!=formatVersion) {error="不支持的录制版本";return false;}
+    const auto metadataSize=get<quint32>(all,12);
+    if (metadataSize>maxMetadata || all.size()<headerSize+qint64(metadataSize)) {
+        error="录制元数据长度无效";return false;
+    }
+    const auto metadataBytes=all.mid(headerSize,int(metadataSize));
+    if (get<quint32>(all,16)!=RecordingWriter::crc32(metadataBytes)) {
+        error="录制元数据校验失败";return false;
+    }
+    QJsonParseError parseError;
+    const auto document=QJsonDocument::fromJson(metadataBytes,&parseError);
+    if (!document.isObject()) {error="录制元数据不是 JSON 对象";return false;}
+    metadata_=document.object();
+    qsizetype offset=headerSize+metadataSize;
+    while (offset<all.size()) {
+        const auto remaining=all.size()-offset;
+        if (remaining>=footerSize && all.mid(offset,8)==footerMagic) {
+            const auto count=get<quint64>(all,offset+8);
+            if (count!=quint64(entries_.size())) {
+                corrupt_=true;
+                error="录制索引数量不一致，已恢复有效块";
+            } else {
+                sealed_=true;
+            }
+            offset+=footerSize;
+            if (offset!=all.size()) {
+                corrupt_=true;
+                error="录制封存尾部有额外数据，已恢复有效块";
+            }
+            break;
+        }
+        if (remaining<chunkHeaderSize) {
+            truncated_=true;
+            error="录制尾块不完整，已恢复有效块";
+            break;
+        }
+        const auto payloadSize=get<quint32>(all,offset+20);
+        if (payloadSize>maxPayload || chunkHeaderSize+qint64(payloadSize)>remaining) {
+            truncated_=true;
+            error="录制尾块长度不完整，已恢复有效块";
+            break;
+        }
+        const auto payload=all.mid(offset+chunkHeaderSize,int(payloadSize));
+        if (get<quint32>(all,offset+24)!=RecordingWriter::crc32(payload)) {
+            corrupt_=true;
+            error="录制块校验失败，已恢复前序有效块";
+            break;
+        }
+        const auto rawKind=static_cast<quint8>(all.at(offset));
+        const bool known=rawKind>=quint8(RecordingKind::Snapshot) &&
+            rawKind<=quint8(RecordingKind::Gap);
+        if (!known) {
+            // Unknown kinds are retained for forward compatibility. Their
+            // payload is still CRC checked and can be skipped by old clients.
+        }
+        entries_.append({static_cast<RecordingKind>(rawKind),
+                         static_cast<quint8>(all.at(offset+1)),
+                         get<quint64>(all,offset+4),get<quint64>(all,offset+12),payload});
+        offset+=chunkHeaderSize+payloadSize;
+    }
+    if (offset==all.size() && !sealed_ && !corrupt_ && !truncated_) {
+        truncated_=true;
+        error="录制未正常封存，已恢复有效块";
+    }
+    return true;
+}
+
+QString RecordingReader::statusText() const {
+    if (corrupt_) return QStringLiteral("录制含校验错误，已恢复前序有效块");
+    if (truncated_) return QStringLiteral("录制尾部不完整，已恢复前序有效块");
+    if (sealed_) return QStringLiteral("录制完整封存");
+    return QStringLiteral("录制状态未知");
+}
+
+int RecordingReader::lowerBoundDeviceNs(quint64 deviceNs) const {
+    int low=0,high=entries_.size();
+    while (low<high) {
+        const int middle=low+(high-low)/2;
+        if (entries_.at(middle).deviceNs<deviceNs) low=middle+1;
+        else high=middle;
+    }
+    return low;
+}
+
+} // namespace monitor

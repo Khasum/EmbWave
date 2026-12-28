@@ -114,6 +114,7 @@ add_library(monitor_ui STATIC
     desktop/frame_compare.cpp
     desktop/frame_panel.cpp
     desktop/frame_compare_panel.cpp
+    desktop/recording.cpp
     desktop/frame_timeline.cpp
     desktop/fast_history.cpp
     desktop/source_view.cpp
@@ -201,6 +202,9 @@ if(BUILD_TESTING)
     add_executable(frame_compare_panel_test tests/frame_compare_panel_test.cpp)
     target_link_libraries(frame_compare_panel_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME frame_compare_panel COMMAND frame_compare_panel_test -platform offscreen)
+    add_executable(recording_test tests/recording_test.cpp)
+    target_link_libraries(recording_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME recording COMMAND recording_test)
     add_executable(point_frames_ui_live tests/point_frames_ui_live.cpp)
     target_link_libraries(point_frames_ui_live PRIVATE monitor_ui Qt6::Test)
     add_test(NAME point_frames_ui_live COMMAND point_frames_ui_live -platform offscreen)

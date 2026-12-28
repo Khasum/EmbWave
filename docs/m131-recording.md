@@ -1,0 +1,43 @@
+# M13.1 录制基础层
+
+当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器和读取校验，录制按钮、异步队列、三条实时数据链路接入以及离线回放页面仍待后续提交。
+
+## 已实现的容器
+
+desktop/recording.h 和 desktop/recording.cpp 提供 RecordingWriter 与 RecordingReader。
+
+文件结构如下：
+
+1. 20 字节头部，包含 EWREC1 标识、格式版本、JSON 元数据长度和 CRC32。
+2. 连续分块，每块包含类型、标志、序号、设备单调时间、载荷长度、载荷 CRC32 和原始载荷。
+3. 16 字节封存尾部，包含 EWEND1 标识和有效块数量。
+
+当前块类型为 Snapshot、FastEwf、PointJson、Config、Marker 和 Gap。原始载荷不重新编码，后续回放可以复用 LiveModel、FastHistory 和 PointGroup 的现有校验入口。
+
+## 安全和恢复语义
+
+- 元数据限制为 4 MiB，单块限制为 64 MiB，文件限制为 2 GiB。
+- 头部校验失败或格式版本未知时拒绝打开。
+- 尾块长度不足时保留前序完整块，并标记 truncated。
+- 块 CRC 错误时停止扫描，保留前序完整块，并标记 corrupt。
+- 尾部数量不一致或封存后仍有额外数据时标记 corrupt。
+- QSaveFile 负责正常停止时的原子提交。写入失败会取消临时文件，不覆盖已有正式文件。
+- 容器只保存调用方提供的元数据和原始载荷，不写入密码、私钥、源码或 ELF 文件。
+
+## 时间索引
+
+RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBoundDeviceNs() 可定位第一个设备时间不小于目标值的块。索引按写入顺序保存，真实回放接入时还需要结合各通道的序号和配置块。
+
+## 当前接入边界
+
+本提交只提供可测试的容器基础层，尚未把以下入口接入 Writer：
+
+- Session 的系统 protobuf 快照
+- DebugPage 的 EWF1 高速 Watch 批次
+- PointPanel 的点事件 JSON 和 FrameHistory 配置
+
+因此当前不会声称已经能从桌面端点击开始录制，也不会声称已经能离线打开 M12.2 双帧比较。下一步需要增加有界异步队列、脱敏会话配置、断线和丢块 Gap 记录，再接入 ReplaySource 和只读离线工作区。
+
+## 验证
+
+Windows Release 下非集成 ctest 为 24/24 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏和未知版本拒绝。WSL2 的 Linux 采集器回归为 16/16 通过，本基础层尚未在 ARM64 Orin 上运行。Orin 当前 SSH 连接超时。
