@@ -137,5 +137,23 @@ int main(int argc,char **argv)
     CHECK(save("watch-chart-compact.png"));
     chart.setPalette(app.palette());
     CHECK(save("watch-chart-light.png"));
+
+    // A/B clicks use the same device-time axis as the replay dialog. The
+    // right button (and Shift+left) selects the B cursor without changing
+    // the selected sample time.
+    chart.resize(800,380);
+    chart.setData({{"cursor",green,{{0,0.},{500000,1.},{1000000,2.}}}},1000);
+    chart.setViewport(1000000);
+    qint64 selected=-1;
+    int cursor=-1;
+    chart.selectTime=[&](qint64 us,int which) { selected=us; cursor=which; };
+    QTest::mouseClick(&chart,Qt::LeftButton,Qt::NoModifier,QPoint(429,180));
+    CHECK(selected==500000 && cursor==0);
+    selected=cursor=-1;
+    QTest::mouseClick(&chart,Qt::RightButton,Qt::NoModifier,QPoint(603,180));
+    CHECK(selected==750000 && cursor==1);
+    selected=cursor=-1;
+    QTest::mouseClick(&chart,Qt::LeftButton,Qt::ShiftModifier,QPoint(429,180));
+    CHECK(selected==500000 && cursor==1);
     return 0;
 }

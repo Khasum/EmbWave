@@ -36,6 +36,7 @@ struct ReplayDialog::Impl : QObject {
     QTabWidget *analysisTabs=new QTabWidget;
     WatchChart *watchChart=new WatchChart;
     QLabel *watchSummary=new QLabel;
+    QLabel *watchCursorSummary=new QLabel;
     QTableWidget *pointTable=new QTableWidget;
     QLabel *pointSummary=new QLabel;
     QTableWidget *sourceTable=new QTableWidget;
@@ -45,9 +46,11 @@ struct ReplayDialog::Impl : QObject {
     QLineEdit *time=new QLineEdit;
     QPushButton *previous=new QPushButton("上一条");
     QPushButton *next=new QPushButton("下一条");
+    QPushButton *latest=new QPushButton("回到最新");
     QPushButton *compare=new QPushButton("双帧对比…");
     std::unique_ptr<PointGroup> compareGroup;
     qint64 watchCursors[2]={-1,-1};
+    int watchWindowMs=10000;
 
     void openSourceAt(const QString &tag) {
         const auto site=decoder.sourceSites().value(tag);
@@ -94,6 +97,42 @@ struct ReplayDialog::Impl : QObject {
         preview.exec();
     }
 
+    void refreshWatch(qint64 endUs) {
+        const auto &history=decoder.fast();
+        const auto traces=endUs ? history.traces(endUs,watchWindowMs,800) : QList<WatchTrace>{};
+        watchChart->setData(traces,watchWindowMs);
+        watchChart->setViewport(endUs,watchCursors[0],watchCursors[1]);
+        watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 窗口 %4 ms · 变量 %5")
+            .arg(history.samples()).arg(history.rate(),0,'f',2).arg(history.missed()).arg(watchWindowMs)
+            .arg(history.variables().isEmpty()?QString("—"):[&] {
+                QStringList names;
+                for (const auto &variable:history.variables()) names.append(variable.name);
+                return names.join("、");
+            }()));
+        if (watchCursors[0]<0 && watchCursors[1]<0) {
+            watchCursorSummary->setText("左键设游标 A · 右键或 Shift + 左键设游标 B · 游标会吸附到最近样本");
+        } else {
+            QStringList lines;
+            for (int cursor=0;cursor<2;++cursor) {
+                if (watchCursors[cursor]<0) continue;
+                qint64 snapped=-1;
+                const auto values=history.readings(watchCursors[cursor],&snapped);
+                QStringList readings;
+                for (int i=0;i<values.size() && i<history.selected().size();++i) {
+                    const int id=history.selected().at(i);
+                    if (id>=0 && id<history.variables().size())
+                        readings.append(history.variables().at(id).name+"="+values.at(i));
+                }
+                lines.append(QString("游标 %1 · %2 μs · %3")
+                    .arg(cursor?"B":"A").arg(snapped>=0?snapped:watchCursors[cursor])
+                    .arg(readings.isEmpty()?QString("无有效值"):readings.join("，")));
+            }
+            if (watchCursors[0]>=0 && watchCursors[1]>=0)
+                lines.append(QString("A → B · Δt %1 μs").arg(watchCursors[1]-watchCursors[0]));
+            watchCursorSummary->setText(lines.join("\n"));
+        }
+    }
+
     explicit Impl(ReplayDialog *d,QString p):QObject(d),dialog(d),path(std::move(p)) {
         dialog->setWindowTitle("EmbWave · 离线录制");
         dialog->resize(980,620);
@@ -114,8 +153,12 @@ struct ReplayDialog::Impl : QObject {
         auto *watchPage=new QWidget;
         auto *watchLayout=new QVBoxLayout(watchPage);
         watchSummary->setWordWrap(true);
+        watchSummary->setObjectName("replayWatchSummary");
         watchChart->setObjectName("replayWatchChart");
         watchLayout->addWidget(watchSummary);
+        watchCursorSummary->setObjectName("replayWatchCursorSummary");
+        watchCursorSummary->setWordWrap(true);
+        watchLayout->addWidget(watchCursorSummary);
         watchChart->setMinimumHeight(220);
         watchLayout->addWidget(watchChart,1);
         analysisTabs->addTab(watchPage,"Watch 波形");
@@ -171,6 +214,9 @@ struct ReplayDialog::Impl : QObject {
         auto *seek=new QPushButton("定位");
         bar->addWidget(seek);
         outer->addLayout(bar);
+        latest->setObjectName("replayLatest");
+        latest->setToolTip("跳到录制文件的最后一个记录块，并把 Watch 视窗跟随到最新设备时间");
+        bar->insertWidget(3,latest);
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         outer->addWidget(status);
@@ -181,6 +227,12 @@ struct ReplayDialog::Impl : QObject {
         connect(next,&QPushButton::clicked,this,[this]{
             RecordingEntry entry;
             if (source.next(entry)) refresh(entry.sequence);
+        });
+        connect(latest,&QPushButton::clicked,this,[this] {
+            if (source.size()<=0) return;
+            source.seekIndex(source.size()-1);
+            const auto *entry=source.current();
+            if (entry) refresh(entry->sequence);
         });
         connect(seek,&QPushButton::clicked,this,[this]{
             bool ok=false;
@@ -196,9 +248,20 @@ struct ReplayDialog::Impl : QObject {
         });
         watchChart->selectTime=[this](qint64 us,int second) {
             if (us<0) return;
-            watchCursors[second?1:0]=us;
-            const auto ns=quint64(us)*1000;
+            qint64 snapped=-1;
+            decoder.fast().readings(us,&snapped);
+            watchCursors[second?1:0]=snapped>=0?snapped:us;
+            const auto ns=quint64(watchCursors[second?1:0])*1000;
             if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
+        };
+        watchChart->zoom=[this](int delta) {
+            static const QList<int> spans{100,250,500,1000,2000,5000,10000,30000,60000};
+            int index=spans.indexOf(watchWindowMs);
+            if (index<0) index=6;
+            watchWindowMs=spans.at(std::clamp(index+delta,0,int(spans.size())-1));
+            const auto *entry=source.current();
+            const qint64 endUs=entry && entry->deviceNs ? qint64(entry->deviceNs/1000) : decoder.fast().lastUs();
+            refreshWatch(endUs);
         };
         frameTimeline->framePicked=[this](quint64 id,int lane) {
             const auto *row=decoder.frames().find(id);
@@ -281,6 +344,7 @@ struct ReplayDialog::Impl : QObject {
         refreshOfflinePanels(source.size()>0 ? source.entries().first().deviceNs : 0,false);
         previous->setEnabled(false);
         next->setEnabled(source.size()>0);
+        latest->setEnabled(source.size()>0);
         if (source.size()>0) {
             RecordingEntry entry;
             source.next(entry);
@@ -299,6 +363,7 @@ struct ReplayDialog::Impl : QObject {
         }
         previous->setEnabled(source.position()>0);
         next->setEnabled(source.position()+1<source.size());
+        latest->setEnabled(source.size()>0 && source.position()+1<source.size());
         const auto *entry=source.current();
         if (!entry) return;
         status->setText(QString("当前序号 %1 · %2 · %3")
@@ -337,16 +402,7 @@ struct ReplayDialog::Impl : QObject {
     void refreshOfflinePanels(quint64 currentNs,bool useCurrentTime) {
         const auto &history=decoder.fast();
         const qint64 endUs=currentNs ? qint64(currentNs/1000) : (useCurrentTime?history.lastUs():0);
-        const auto traces=endUs ? history.traces(endUs,10000,800) : QList<WatchTrace>{};
-        watchChart->setData(traces,10000);
-        watchChart->setViewport(endUs,watchCursors[0],watchCursors[1]);
-        watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 变量 %4")
-            .arg(history.samples()).arg(history.rate(),0,'f',2).arg(history.missed())
-            .arg(history.variables().isEmpty()?QString("—"):[&] {
-                QStringList names;
-                for (const auto &variable:history.variables()) names.append(variable.name);
-                return names.join("、");
-            }()));
+        refreshWatch(endUs);
 
         pointTable->setRowCount(0);
         QStringList tags=decoder.pointHistories().keys();

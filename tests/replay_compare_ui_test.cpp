@@ -9,9 +9,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTest>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <QTabWidget>
 #include <cstdio>
 
 using namespace monitor;
@@ -100,5 +104,21 @@ int main(int argc,char **argv) {
     CHECK(button && button->isEnabled() && sources && sources->rowCount()==2 &&
           sources->item(0,1)->text()==rxPath &&
           sources->item(0,4)->text()=="本机可用");
+    replay.show();
+    app.processEvents();
+    if (auto *tabs=replay.findChild<QTabWidget *>()) tabs->setCurrentIndex(3);
+    app.processEvents();
+    bool previewOk=false;
+    QTimer::singleShot(0,[&] {
+        auto *modal=QApplication::activeModalWidget();
+        auto *preview=qobject_cast<QDialog *>(modal);
+        auto *editor=preview?preview->findChild<QPlainTextEdit *>():nullptr;
+        previewOk=preview && editor && editor->toPlainText().contains("int rx()") &&
+            editor->textCursor().blockNumber()==0 && preview->windowTitle().contains(":1");
+        if (preview) preview->close();
+    });
+    CHECK(QMetaObject::invokeMethod(sources,"cellDoubleClicked",Qt::DirectConnection,
+                                    Q_ARG(int,0),Q_ARG(int,0)));
+    CHECK(previewOk);
     return 0;
 }

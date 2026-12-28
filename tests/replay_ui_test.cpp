@@ -6,8 +6,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QTest>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -70,17 +72,27 @@ int main(int argc,char **argv) {
     CHECK(tabs->count()==5 && tabs->tabText(1).contains("Watch") && tabs->tabText(2).contains("采集点") &&
           tabs->tabText(3).contains("源码") && tabs->tabText(4).contains("连续"));
     auto *watch=dialog.findChild<QWidget *>("replayWatchChart");
+    auto *watchSummary=dialog.findChild<QLabel *>("replayWatchSummary");
+    auto *watchCursor=dialog.findChild<QLabel *>("replayWatchCursorSummary");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
     auto *timeline=dialog.findChild<QWidget *>("replayFrameTimeline");
     auto *sources=dialog.findChild<QTableWidget *>("replaySourceTable");
     auto *compare=dialog.findChild<QPushButton *>("replayFrameCompare");
-    CHECK(watch && points && timeline && sources && compare && !compare->isEnabled() &&
+    auto *latest=dialog.findChild<QPushButton *>("replayLatest");
+    CHECK(watch && watchSummary && watchSummary->text().contains("窗口 10000 ms") && watchCursor && watchCursor->text().contains("游标 A") && points && timeline && sources && compare && latest && latest->isEnabled() && !compare->isEnabled() &&
           points->columnCount()==7 && points->rowCount()==0);
+    auto *chart=static_cast<WatchChart *>(dialog.findChild<QWidget *>("replayWatchChart"));
+    CHECK(chart && chart->zoom);
+    chart->zoom(-1);
+    CHECK(watchSummary->text().contains("窗口 5000 ms"));
     dialog.show();
     app.processEvents();
     CHECK(details->toPlainText().contains("截至当前块"));
     table->selectRow(6);
     app.processEvents();
     CHECK(points->rowCount()==2);
+    latest->click();
+    app.processEvents();
+    CHECK(!latest->isEnabled());
     return 0;
 }
