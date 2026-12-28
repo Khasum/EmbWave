@@ -5,7 +5,9 @@ hardware run. It catches stale summaries, truncated JSONL captures and changes
 to paired-matrix validation before a report is published.
 """
 from pathlib import Path
+import csv
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -35,6 +37,21 @@ def main() -> int:
         committed = DATA / "summary.csv"
         if digest(generated) != digest(committed):
             raise AssertionError("checked-in M11.5 summary.csv is stale")
+        rows = list(csv.DictReader(generated.open(newline="", encoding="utf-8")))
+        if len(rows) != 78 or {row["host"] for row in rows} != {"Orin", "WSL2"}:
+            raise AssertionError("M11.5 report does not contain both 39-row host matrices")
+        for name, host, arch in (("orin.jsonl", "Orin", "aarch64"),
+                                 ("wsl.jsonl", "WSL2", "x86_64")):
+            start = json.loads((DATA / name).read_text(encoding="utf-8").splitlines()[0])
+            if start.get("arch") != arch:
+                raise AssertionError(f"{host} raw record has unexpected architecture")
+            host_rows = [row for row in rows if row["host"] == host]
+            if len(host_rows) != 39 or {int(row["hz"]) for row in host_rows} != {1000, 5000, 10000}:
+                raise AssertionError(f"{host} matrix is incomplete")
+            if {int(row["points"]) for row in host_rows} != {0, 1, 4}:
+                raise AssertionError(f"{host} point-count coverage is incomplete")
+            if any(int(row["failed"]) for row in host_rows):
+                raise AssertionError(f"{host} contains failed benchmark trials")
         report = output / "report.html"
         if not report.is_file() or report.stat().st_size < 10000:
             raise AssertionError("M11.5 report was not generated")
