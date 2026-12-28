@@ -3,6 +3,15 @@ project(EmbWave VERSION 0.8.1 LANGUAGES CXX)
 set(EMBWAVE_MILESTONE "M12.2")
 include(CTest)
 
+if(BUILD_TESTING)
+    find_package(Python3 3.8 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME point_impact_report COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/point_impact_report_test.py")
+        set_tests_properties(point_impact_report PROPERTIES TIMEOUT 15 LABELS performance)
+    endif()
+endif()
+
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
 set(collector_default OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

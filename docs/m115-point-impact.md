@@ -163,6 +163,12 @@ python3 -B tests/point_tcp_impact.py out/collector/embwave-collector out/collect
 python3 tools/point_impact_view.py measurements --html measurements/report.html
 ```
 
+提交到仓库的 Orin 与 WSL2 原始记录也有一个离线回归测试。它会重新生成 78 组条件的 CSV 和 HTML，并与 `docs/m115/summary.csv` 做摘要校验。该测试只检查记录完整性和报告生成，不会把历史数据当作新的硬件测量。
+
+```bash
+ctest --test-dir build -R '^point_impact_report$' --output-on-failure
+```
+
 ### Windows 联调与回归
 
 按 [构建说明](../README.md)和 [SSH 联调说明](m111-source-points.md#复测)准备同版上位机、采集器和已核验的主机指纹。在设备上执行 `out/collector/point-impact --stream 10000`，样例最长运行 120 秒。设置 `EMBWAVE_TEST_SOURCE` 为设备上编译时的仓库根目录，`EMBWAVE_IMPACT_PID` 为该样例 PID，`EMBWAVE_IMPACT_HZ` 为相同频率。保持 Windows 当前目录为本地仓库根目录，执行 `build\point_impact_ui_live.exe -platform offscreen`。可选 `EMBWAVE_IMPACT_MS` 调整窗口，`EMBWAVE_TEST_SCREENSHOTS` 保存计时后的截图。只对专用测试样例运行。
