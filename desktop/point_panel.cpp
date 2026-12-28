@@ -254,6 +254,7 @@ struct PointPanel::Impl : QObject {
     QPushButton *frameConfigure=id(new QPushButton("帧关联…"),"frameConfigure");
     QPushButton *frameLocate=id(new QPushButton("定位帧"),"frameLocate");
     QPushButton *conditional=id(new QPushButton("条件录制…"),"pointConditional");
+    QPushButton *spoolFetch=id(new QPushButton("取回设备段"),"pointSpoolFetch");
     QList<FrameLane> pendingLanes;
     bool missingFrame=false;
     QString linkedPoint;
@@ -298,6 +299,8 @@ struct PointPanel::Impl : QObject {
         frameConfigure->setToolTip("勾选各点 Watch 的整数变量后，指定业务键和阶段顺序。");
         header->addWidget(conditional);
         conditional->setToolTip("对已运行采集点的一个局部变量设置阈值，显式写入条件段。需要先开始全量录制。");
+        header->addWidget(spoolFetch);
+        spoolFetch->setToolTip("从设备端有界条件 spool 取回尚未写入本地录制的段。每次按当前序号继续分页，不影响实时采样。");
         header->addWidget(duplicate);
         header->addWidget(remove);
         duplicate->setToolTip("复制该指令、变量和抽样规则，另选一个线程。也可点击其他源码行添加新点。");
@@ -434,6 +437,10 @@ struct PointPanel::Impl : QObject {
             if (conditionalActive) {
                 stopConditionalCapture("用户停止");
             } else openConditionalCapture();
+        });
+        connect(spoolFetch,&QPushButton::clicked,this,[this] {
+            host->requestConditionSpoolGet(spoolCursor,64,256*1024);
+            message(QString("正在取回设备条件段 · 从序号 %1 开始").arg(spoolCursor+1));
         });
         connect(frameLocate,&QPushButton::clicked,this,[this]{
             const auto ordinal=scope->property("ordinal").toULongLong();
@@ -658,6 +665,7 @@ struct PointPanel::Impl : QObject {
             (deviceConditionStopPending?QStringLiteral("正在停止设备条件…"):
              (conditionalActive?QStringLiteral("停止条件录制"):QStringLiteral("条件录制…")));
         conditional->setText(conditionalText);
+        spoolFetch->setEnabled(phase==Active && channel);
         const bool linked=!group.frames.lanes().isEmpty();
         bottom->setTabVisible(bottom->indexOf(frames),linked);
         frameLocate->setVisible(linked);
