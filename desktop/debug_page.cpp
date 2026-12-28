@@ -308,6 +308,15 @@ struct DebugPage::Impl : QObject {
 
     void setDevice(Session *s,bool force=false) {
         if (point && point->busy()) return;
+        if (recoveryPending && s!=recoveryDevice) {
+            recoveryPending=false;
+            recoveryDevice=nullptr;
+            recoveryKey={};
+            recoveryIdentity.clear();
+            recoveryBuildId.clear();
+            expectedRecovery={};
+            hint->setText("设备目标已切换，已取消旧调试会话的自动恢复。");
+        }
         const auto layout=s?QString("layout/live"):QString("layout/demo");
         if (layoutKey!=layout) {
             layoutKey=layout;
@@ -359,8 +368,9 @@ struct DebugPage::Impl : QObject {
         recoveryDevice=nullptr;
         expectedRecovery={process,recoveryBuildId};
         start(session,process,name);
+        if (owner==session && !ended) point->scheduleConditionSpoolDiscover();
         recoveryLaunching=false;
-        hint->setText("设备连接已恢复，正在重建调试通道。采集点和 Watch 订阅需要重新确认，历史条件段可手动发现。");
+        hint->setText("设备连接已恢复，正在重建调试通道。采集点和 Watch 订阅需要重新确认，历史条件段会在点通道准备后自动发现。");
     }
     QWidget *watchPane() {
         auto *pane=new QWidget;
@@ -775,7 +785,8 @@ struct DebugPage::Impl : QObject {
 
     void drain() {
         if (connection && (!owner || owner->device().sessionId!=connectionId || !owner->device().online)) {
-            if (owner && (owner->device().sessionId!=connectionId || !owner->device().online) &&
+            if (owner && !ended &&
+                (owner->device().sessionId!=connectionId || !owner->device().online) &&
                 !buildId.isEmpty()) {
                 recoveryDevice=owner;
                 recoveryKey=key;

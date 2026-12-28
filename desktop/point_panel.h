@@ -42,6 +42,9 @@ public:
     void requestConditionSpoolGet(quint64 afterOrdinal=0,int limit=64,
                                   int maxBytes=256*1024);
     void requestConditionSpoolDiscover();
+    // Schedule one discovery after a verified monitoring-session recovery.
+    // The user still chooses a session before historical payload is fetched.
+    void scheduleConditionSpoolDiscover();
     void requestConditionSpoolGetSession(const QString &sessionNonce,
                                          quint64 afterOrdinal=0,int limit=64,
                                          int maxBytes=256*1024);

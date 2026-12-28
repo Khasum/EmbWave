@@ -287,6 +287,7 @@ struct PointPanel::Impl : QObject {
     quint64 spoolCursor=0;
     QString spoolSession;
     ConditionSpoolDedup liveSpoolSegments;
+    bool scheduledSpoolDiscover=false;
 
     Impl(PointPanel *panel,SourceView *src,QTabWidget *r,QTabWidget *b)
         :host(panel),source(src),right(r),bottom(b) {
@@ -601,6 +602,11 @@ struct PointPanel::Impl : QObject {
         message(s);
         syncMarks();
         controls();
+        if (next==Ready && scheduledSpoolDiscover && channel) {
+            scheduledSpoolDiscover=false;
+            requestSpool("CONDITION-SPOOL DISCOVER");
+            message("正在自动发现重连前的条件 spool 历史会话…");
+        }
         if (host->stateChanged) host->stateChanged();
     }
     void updateList() {
@@ -996,6 +1002,7 @@ struct PointPanel::Impl : QObject {
         spoolCursor=0;
         spoolSession.clear();
         liveSpoolSegments.clear();
+        scheduledSpoolDiscover=false;
         dropFrames();
         selected.clear();
         pendingQueries.clear();
@@ -1826,6 +1833,14 @@ void PointPanel::requestConditionSpoolGet(quint64 afterOrdinal,int limit,int max
 }
 void PointPanel::requestConditionSpoolDiscover() {
     d->requestSpool("CONDITION-SPOOL DISCOVER");
+}
+void PointPanel::scheduleConditionSpoolDiscover() {
+    d->scheduledSpoolDiscover=true;
+    if (d->phase==Impl::Ready && d->channel) {
+        d->scheduledSpoolDiscover=false;
+        d->requestSpool("CONDITION-SPOOL DISCOVER");
+        d->message("正在自动发现重连前的条件 spool 历史会话…");
+    }
 }
 void PointPanel::requestConditionSpoolGetSession(const QString &sessionNonce,
                                                  quint64 afterOrdinal,int limit,int maxBytes) {
