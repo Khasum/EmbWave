@@ -679,7 +679,13 @@ public:
         condition_=std::move(capture);
         return true;
     }
-    bool conditionActive() const { return bool(condition_); }
+    std::optional<ConditionSegment> clearCondition() {
+        if (!condition_) return std::nullopt;
+        const auto segment=condition_->finish("用户停止");
+        condition_.reset();
+        conditionValues_.clear();
+        return segment;
+    }
     string acknowledgement() {
         check();
         readCount();
@@ -784,6 +790,12 @@ double realNumber(string_view arg) {
     if (errno==ERANGE || !end || end!=text.c_str()+text.size() || !std::isfinite(value))
         throw Error("command","条件阈值必须是有限十进制数");
     return value;
+}
+
+string realText(double value) {
+    char text[64];
+    std::snprintf(text,sizeof(text),"%.17g",value);
+    return text;
 }
 
 string problem(const char *type,const string &tag,const Error &e) {
@@ -900,12 +912,25 @@ class Session {
         out_.send("{\"type\":\"condition-armed\",\"tag\":"+jsonString(tag)+
                   ",\"fieldIndex\":"+to_string(rule.fieldIndex)+
                   ",\"comparator\":"+to_string(static_cast<unsigned>(rule.comparator))+
-                  ",\"threshold\":\""+to_string(rule.threshold)+"\""+
+                  ",\"threshold\":\""+realText(rule.threshold)+"\""+
                   ",\"preWindowNs\":\""+to_string(rule.preWindowNs)+"\""+
                   ",\"postWindowNs\":\""+to_string(rule.postWindowNs)+"\""+
                   ",\"cooldownNs\":\""+to_string(rule.cooldownNs)+"\""+
                   ",\"repeat\":"+(rule.repeat?"true":"false")+
                   ",\"historyCapacity\":"+to_string(rule.historyCapacity)+"}");
+        next_=monotonicNs()+flushNs;
+    }
+
+    void conditionOff(string_view args) {
+        if (args.empty()) throw Error("command","CONDITION-OFF 缺少采集点编号");
+        const auto tag=string(take(args));
+        if (!args.empty()) throw Error("command","CONDITION-OFF 参数过多");
+        auto found=std::find_if(active_.begin(),active_.end(),
+            [&](const Active &item){return item.tag==tag;});
+        if (found==active_.end()) throw Error("command","找不到指定采集点");
+        const auto segment=found->point->clearCondition();
+        if (segment) out_.send(encodeConditionSegment(*segment));
+        out_.send("{\"type\":\"condition-disarmed\",\"tag\":"+jsonString(tag)+"}");
         next_=monotonicNs()+flushNs;
     }
 
@@ -1030,6 +1055,12 @@ class Session {
                 if (string_view(e.code)=="overload" || string_view(e.code)=="identity") throw;
                 target_.check();
                 out_.send(problem("rejected",tag,e));
+            }
+        } else if (!active_.empty() && line.compare(0,14,"CONDITION-OFF ")==0) {
+            try { conditionOff(line.substr(14)); }
+            catch (const Error &e) {
+                target_.check();
+                out_.send(problem("condition-rejected",{},e));
             }
         } else if (!active_.empty() && line.compare(0,10,"CONDITION ")==0) {
             try { condition(line.substr(10)); }

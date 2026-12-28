@@ -99,6 +99,7 @@ bool PointGroup::acknowledge(const QJsonObject &obj) {
     for (const auto &f:t->chosen) ids.append(f.id);
     if ((obj.contains("ids") && !obj["ids"].isArray()) || obj["ids"].toArray()!=ids) return false;
     pending.insert(tag,address);
+    t->conditionDevice=obj.value("conditionDevice").toBool(false);
     return true;
 }
 

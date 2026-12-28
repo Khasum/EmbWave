@@ -19,6 +19,7 @@ struct PointTrack {
     QList<PointField> fields,chosen;
 
     bool running=false,stopping=false;
+    bool conditionDevice=false;
     quint64 pc=0;
     int recordedTid=0,recordedEvery=1;
     QString recordedThread,error;

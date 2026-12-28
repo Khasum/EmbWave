@@ -145,6 +145,16 @@ QPushButton *choice(QString text,QString name,const char *type) {
     b->setCursor(Qt::PointingHandCursor);
     return b;
 }
+
+bool sameConditionalRule(const ConditionalPointRule &a,const ConditionalPointRule &b) {
+    const auto &x=a.capture;
+    const auto &y=b.capture;
+    return a.tag==b.tag && a.fieldIndex==b.fieldIndex &&
+        x.comparator==y.comparator && x.threshold==y.threshold &&
+        x.preWindowNs==y.preWindowNs && x.postWindowNs==y.postWindowNs &&
+        x.repeat==y.repeat && x.cooldownNs==y.cooldownNs &&
+        x.historyCapacity==y.historyCapacity;
+}
 } // namespace
 
 struct Window::Impl : QObject {
@@ -154,6 +164,10 @@ struct Window::Impl : QObject {
     QList<Session*> sessions;
     RecordingController recording;
     ConditionalPointRecorder conditionalRecorder;
+    std::optional<ConditionalPointRule> deviceConditionPending;
+    std::optional<ConditionalPointRule> deviceConditionActive;
+    std::optional<ConditionalPointRule> deviceConditionClosing;
+    Session *deviceConditionSession=nullptr;
     std::atomic<Session*> recordingSession{nullptr};
     QHash<int, QString> demoInterfaces;
     bool live=false;
@@ -466,6 +480,59 @@ struct Window::Impl : QObject {
         return conditionalRecorder.start(recording,rule,error);
     }
 
+    bool startDeviceConditional(Session *session,const ConditionalPointRule &rule,
+                                QString &error) {
+        if (!session || recordingSession.load(std::memory_order_acquire)!=session) {
+            error="设备条件采集点不属于当前录制设备";
+            return false;
+        }
+        if (!recording.active()) {
+            error="请先开始全量录制";
+            return false;
+        }
+        if (deviceConditionPending || deviceConditionActive || deviceConditionClosing) {
+            error="已有设备条件采集正在运行";
+            return false;
+        }
+        deviceConditionPending=rule;
+        deviceConditionSession=session;
+        return true;
+    }
+
+    bool armDeviceConditional(Session *session,const ConditionalPointRule &rule,
+                              QString &error) {
+        if (!session || deviceConditionSession!=session || !deviceConditionPending ||
+            !sameConditionalRule(*deviceConditionPending,rule)) {
+            error="设备条件布防回执与请求不一致";
+            return false;
+        }
+        deviceConditionActive=rule;
+        deviceConditionPending.reset();
+        return true;
+    }
+
+    bool stopDeviceConditional(Session *session,const QString &reason,QString &error) {
+        if (!deviceConditionPending && !deviceConditionActive) {
+            if (deviceConditionClosing && reason=="设备条件已停止")
+                deviceConditionClosing.reset();
+            if (!deviceConditionClosing) deviceConditionSession=nullptr;
+            return true;
+        }
+        if (session && deviceConditionSession!=session) {
+            if (reason=="用户停止") {
+                error="设备条件采集来源已切换";
+                return false;
+            }
+        }
+        if (reason=="录制停止" && deviceConditionActive)
+            deviceConditionClosing=deviceConditionActive;
+        else deviceConditionClosing.reset();
+        deviceConditionPending.reset();
+        deviceConditionActive.reset();
+        if (!deviceConditionClosing) deviceConditionSession=nullptr;
+        return true;
+    }
+
     bool ingestConditional(Session *session,const QByteArray &payload,QString &error) {
         if (!session || recordingSession.load(std::memory_order_acquire)!=session) {
             error="条件事件来源不是当前录制设备";
@@ -501,9 +568,19 @@ struct Window::Impl : QObject {
             error="全量录制尚未启动";
             return false;
         }
+        const auto *expected=deviceConditionActive?&*deviceConditionActive:
+            deviceConditionClosing?&*deviceConditionClosing:nullptr;
+        if (!expected || deviceConditionSession!=session) {
+            error="设备条件采集尚未完成布防";
+            return false;
+        }
         ConditionalPointRule rule;
         CaptureSegment segment;
         if (!decodeConditionalSegment(payload,rule,segment,error)) return false;
+        if (!sameConditionalRule(rule,*expected)) {
+            error="设备条件段规则与当前布防不一致";
+            return false;
+        }
         const auto timestamp=segment.triggerNs?segment.triggerNs:deviceNs;
         if (!recording.push(RecordingKind::ConditionJson,payload,timestamp)) {
             error=recording.failure().isEmpty()?QString("条件段写盘失败"):recording.failure();
@@ -549,11 +626,15 @@ struct Window::Impl : QObject {
         if (debug) debug->stopConditional("录制停止");
         const bool conditionalOk=!conditionalRecorder.active() ||
             conditionalRecorder.stop(conditionalError);
-        recordingSession.store(nullptr,std::memory_order_release);
         QString error;
         const auto path=recording.path();
         const auto dropped=recording.dropped();
         const bool recordingOk=recording.stop(error);
+        recordingSession.store(nullptr,std::memory_order_release);
+        deviceConditionPending.reset();
+        deviceConditionActive.reset();
+        deviceConditionClosing.reset();
+        deviceConditionSession=nullptr;
         const bool ok=recordingOk && conditionalOk;
         if (error.isEmpty() && !conditionalOk) error=conditionalError;
         updateRecordingActions();
@@ -595,11 +676,22 @@ struct Window::Impl : QObject {
         debug->conditionalStart=[this](Session *session,const ConditionalPointRule &rule,QString &error) {
             return startConditional(session,rule,error);
         };
+        debug->conditionalDeviceStart=[this](Session *session,const ConditionalPointRule &rule,
+                                             QString &error) {
+            return startDeviceConditional(session,rule,error);
+        };
+        debug->conditionalDeviceArmed=[this](Session *session,const ConditionalPointRule &rule,
+                                             QString &error) {
+            return armDeviceConditional(session,rule,error);
+        };
         debug->conditionalIngest=[this](Session *session,const QByteArray &payload,QString &error) {
             return ingestConditional(session,payload,error);
         };
         debug->conditionalStop=[this](Session *session,const QString &reason,QString &error) {
             return stopConditional(session,reason,error);
+        };
+        debug->conditionalDeviceStop=[this](Session *session,const QString &reason,QString &error) {
+            return stopDeviceConditional(session,reason,error);
         };
         debug->conditionalSegment=[this](Session *session,const QByteArray &payload,
                                          quint64 deviceNs,QString &error) {

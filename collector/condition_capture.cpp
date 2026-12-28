@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 namespace embwave::point {
@@ -51,6 +52,12 @@ std::string base64(const std::string &value) {
 }
 
 std::string ns(uint64_t value) { return std::to_string(value); }
+
+std::string realText(double value) {
+    char text[64];
+    std::snprintf(text,sizeof(text),"%.17g",value);
+    return text;
+}
 }
 
 bool ConditionCapture::validComparator(ConditionComparator comparator) {
@@ -269,11 +276,12 @@ std::string encodeConditionSegment(const ConditionSegment &segment) {
     std::string out="{\"type\":\"condition-segment\",\"version\":1,\"tag\":"+
         jsonString(rule.tag)+",\"fieldIndex\":"+std::to_string(rule.fieldIndex)+
         ",\"comparator\":"+std::to_string(static_cast<unsigned>(rule.comparator))+
-        ",\"threshold\":"+jsonString(std::to_string(rule.threshold))+
+        ",\"threshold\":"+jsonString(realText(rule.threshold))+
         ",\"preWindowNs\":"+jsonString(ns(rule.preWindowNs))+
         ",\"postWindowNs\":"+jsonString(ns(rule.postWindowNs))+
         ",\"repeat\":"+(rule.repeat?"true":"false")+
         ",\"cooldownNs\":"+jsonString(ns(rule.cooldownNs))+
+        ",\"historyCapacity\":"+std::to_string(rule.historyCapacity)+
         ",\"triggerNs\":"+jsonString(ns(segment.triggerNs))+
         ",\"firstNs\":"+jsonString(ns(segment.firstNs))+
         ",\"lastNs\":"+jsonString(ns(segment.lastNs))+
@@ -288,7 +296,7 @@ std::string encodeConditionSegment(const ConditionSegment &segment) {
         const auto &sample=segment.samples[i];
         out+="{\"ns\":"+jsonString(ns(sample.deviceNs))+",\"value\":";
         if (sample.value && std::isfinite(*sample.value))
-            out+=jsonString(std::to_string(*sample.value));
+            out+=jsonString(realText(*sample.value));
         else out+="null";
         if (!sample.payload.empty())
             out+=",\"payload\":"+jsonString(base64(sample.payload));

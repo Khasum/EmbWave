@@ -31,11 +31,13 @@ int main() {
     a.fields={{0,"frame_id","int","x0",{},"i",4}};
     a.chosen=a.fields;
     CHECK(group.command("abc")=="GROUP abc A:41:123:70:1:0 C:42:123:70:1:-");
-    QJsonObject ack{{"tag","A"},{"every",1},{"tid",41},{"pc","512"},{"offset","82"},{"ids",QJsonArray{0}}};
+    QJsonObject ack{{"tag","A"},{"every",1},{"tid",41},{"pc","512"},{"offset","82"},
+                    {"ids",QJsonArray{0}},{"conditionDevice",true}};
     QJsonObject other{{"tag","C"},{"every",1},{"tid",42},{"pc","512"},{"offset","70"}};
     CHECK(!group.acknowledge(ack));
     ack["offset"]="70";
     CHECK(group.acknowledge(ack) && !group.acknowledge(ack));
+    CHECK(a.conditionDevice);
     CHECK(!group.begin(1) && !group.running());
     group.interrupt("rollback");
     ack["ids"]=QJsonArray{2};

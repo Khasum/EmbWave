@@ -22,8 +22,11 @@ public:
     // Conditional capture is explicit and runs on the already decoded point
     // channel. It never executes in the hardware-breakpoint hit path.
     std::function<bool(const ConditionalPointRule&,QString&)> conditionalStart;
+    std::function<bool(const ConditionalPointRule&,QString&)> conditionalDeviceStart;
+    std::function<bool(const ConditionalPointRule&,QString&)> conditionalDeviceArmed;
     std::function<bool(const QByteArray&,QString&)> conditionalIngest;
     std::function<bool(const QString&,QString&)> conditionalStop;
+    std::function<bool(const QString&,QString&)> conditionalDeviceStop;
     std::function<bool(const QByteArray&,quint64,QString&)> conditionalSegment;
     void setTarget(QString buildId,QString identity);
     void disconnectTarget();

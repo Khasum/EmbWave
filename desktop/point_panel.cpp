@@ -275,6 +275,11 @@ struct PointPanel::Impl : QObject {
     QThread *worker=nullptr;
     bool dirty=false;
     bool conditionalActive=false;
+    bool deviceConditionPending=false;
+    bool deviceConditionalActive=false;
+    bool deviceConditionStopPending=false;
+    ConditionalPointRule pendingDeviceRule;
+    ConditionalPointRule activeDeviceRule;
 
     Impl(PointPanel *panel,SourceView *src,QTabWidget *r,QTabWidget *b)
         :host(panel),source(src),right(r),bottom(b) {
@@ -542,6 +547,20 @@ struct PointPanel::Impl : QObject {
         state->setText(s);
         state->setToolTip(s);
     }
+    QByteArray deviceConditionCommand(const ConditionalPointRule &rule) const {
+        const auto &capture=rule.capture;
+        return "CONDITION "+rule.tag.toLatin1()+' '+QByteArray::number(rule.fieldIndex)+' '+
+            QByteArray::number(int(capture.comparator))+' '+
+            QString::number(capture.threshold,'g',17).toLatin1()+' '+
+            QByteArray::number(capture.preWindowNs)+' '+
+            QByteArray::number(capture.postWindowNs)+' '+
+            QByteArray::number(capture.cooldownNs)+' '+
+            QByteArray::number(capture.repeat?1:0)+' '+
+            QByteArray::number(capture.historyCapacity);
+    }
+    QByteArray deviceConditionOff(const QString &tag) const {
+        return "CONDITION-OFF "+tag.toLatin1();
+    }
     void status(Phase next,const QString &s) {
         phase=next;
         deadline.start();
@@ -617,8 +636,12 @@ struct PointPanel::Impl : QObject {
         frameConfigure->setVisible(multi);
         frameConfigure->setEnabled(connected);
         frameConfigure->setText(frames->configured()?"帧关联 ✓":"帧关联…");
-        conditional->setEnabled(conditionalActive || phase==Active);
-        conditional->setText(conditionalActive?"停止条件录制":"条件录制…");
+        conditional->setEnabled(conditionalActive ||
+            (!deviceConditionPending && !deviceConditionStopPending && phase==Active));
+        const auto conditionalText=deviceConditionPending?QStringLiteral("正在设备布防…"):
+            (deviceConditionStopPending?QStringLiteral("正在停止设备条件…"):
+             (conditionalActive?QStringLiteral("停止条件录制"):QStringLiteral("条件录制…")));
+        conditional->setText(conditionalText);
         const bool linked=!group.frames.lanes().isEmpty();
         bottom->setTabVisible(bottom->indexOf(frames),linked);
         frameLocate->setVisible(linked);
@@ -693,7 +716,7 @@ struct PointPanel::Impl : QObject {
         form->addRow("冷却",cooldown);
         form->addRow({},repeat);
         outer->addLayout(form);
-        auto *hint=new QLabel("条件判断在已到达的 PointJson 上执行。缺值不会当作零，结果写入当前 EWREC。",&dialog);
+        auto *hint=new QLabel(&dialog);
         hint->setWordWrap(true);
         outer->addWidget(hint);
         auto *buttons=new QHBoxLayout;
@@ -710,8 +733,15 @@ struct PointPanel::Impl : QObject {
                 field->addItem(f.name+" · "+f.type,i);
             }
         };
+        auto updateHint=[&] {
+            const auto it=group.tracks.find(point->currentText());
+            hint->setText(it!=group.tracks.end() && it->second.conditionDevice
+                ?"当前采集器支持设备侧缓存，将优先在设备上布防。缺值不会当作零，条件段写入当前 EWREC。"
+                :"条件判断在已到达的 PointJson 上执行。缺值不会当作零，结果写入当前 EWREC。");
+        };
         fill();
-        connect(point,&QComboBox::currentTextChanged,&dialog,[&]{fill();});
+        updateHint();
+        connect(point,&QComboBox::currentTextChanged,&dialog,[&]{fill();updateHint();});
         connect(cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
         connect(ok,&QPushButton::clicked,&dialog,[&] {
             if (field->currentIndex()<0) return;
@@ -731,6 +761,21 @@ struct PointPanel::Impl : QObject {
         rule.capture.repeat=repeat->isChecked();
         rule.capture.historyCapacity=65536;
         QString error;
+        if (it->second.conditionDevice) {
+            if (!channel || !host->conditionalDeviceStart ||
+                !host->conditionalDeviceStart(rule,error)) {
+                message("设备条件录制未启动 · "+(error.isEmpty()?QString("设备条件能力不可用"):error));
+                return;
+            }
+            pendingDeviceRule=rule;
+            deviceConditionPending=true;
+            channel->send(deviceConditionCommand(rule));
+            conditional->setText("正在设备布防…");
+            message(QString("正在设备侧布防 · %1.%2 · 等待采集器确认")
+                .arg(rule.tag).arg(it->second.capture.at(rule.fieldIndex).name));
+            controls();
+            return;
+        }
         if (!host->conditionalStart || !host->conditionalStart(rule,error)) {
             message("条件录制未启动 · "+(error.isEmpty()?QString("请先开始全量录制"):error));
             return;
@@ -743,6 +788,31 @@ struct PointPanel::Impl : QObject {
         controls();
     }
     void stopConditionalCapture(const QString &reason) {
+        if (deviceConditionPending || deviceConditionalActive) {
+            const auto tag=deviceConditionPending?pendingDeviceRule.tag:activeDeviceRule.tag;
+            if (channel && phase==Active && !deviceConditionStopPending &&
+                (reason=="用户停止" || reason=="采集点已卸载" ||
+                 reason=="设备条件回执无效" || reason=="条件段写盘失败")) {
+                channel->send(deviceConditionOff(tag));
+                deviceConditionStopPending=true;
+                controls();
+                return;
+            }
+            QString error;
+            const bool ok=!host->conditionalDeviceStop ||
+                host->conditionalDeviceStop(reason,error);
+            deviceConditionPending=false;
+            deviceConditionalActive=false;
+            deviceConditionStopPending=false;
+            pendingDeviceRule={};
+            activeDeviceRule={};
+            conditionalActive=false;
+            conditional->setText("条件录制…");
+            if (reason=="用户停止")
+                message(ok?"条件录制已停止":("条件录制停止失败 · "+error));
+            controls();
+            return;
+        }
         if (!conditionalActive) return;
         QString error;
         const bool ok=!host->conditionalStop || host->conditionalStop(reason,error);
@@ -881,6 +951,12 @@ struct PointPanel::Impl : QObject {
         group={};
         lastConfig.clear();
         lastFrameConfig.clear();
+        conditionalActive=false;
+        deviceConditionPending=false;
+        deviceConditionalActive=false;
+        deviceConditionStopPending=false;
+        pendingDeviceRule={};
+        activeDeviceRule={};
         dropFrames();
         selected.clear();
         pendingQueries.clear();
@@ -1071,9 +1147,36 @@ struct PointPanel::Impl : QObject {
         status(Arming,"正在挂载整组断点…");
         channel->send(group.command(build));
     }
+    bool conditionAckMatches(const QJsonObject &obj,const ConditionalPointRule &rule,
+                             QString &error) const {
+        const auto &capture=rule.capture;
+        bool thresholdOk=false;
+        const auto threshold=obj.value("threshold").toString().toDouble(&thresholdOk);
+        auto readNs=[&](const char *key,quint64 expected) {
+            bool ok=false;
+            const auto text=obj.value(key).toString();
+            const auto value=text.toULongLong(&ok);
+            return ok && !text.isEmpty() && QString::number(value)==text && value==expected;
+        };
+        bool capacityOk=false;
+        const auto capacity=obj.value("historyCapacity").toVariant().toULongLong(&capacityOk);
+        const bool matches=obj.value("tag").toString()==rule.tag &&
+            obj.value("fieldIndex").toInt(-1)==rule.fieldIndex &&
+            obj.value("comparator").toInt(0)==int(capture.comparator) && thresholdOk &&
+            threshold==capture.threshold && readNs("preWindowNs",capture.preWindowNs) &&
+            readNs("postWindowNs",capture.postWindowNs) &&
+            readNs("cooldownNs",capture.cooldownNs) &&
+            obj.value("repeat").isBool() && obj.value("repeat").toBool()==capture.repeat &&
+            capacityOk && capacity==quint64(capture.historyCapacity);
+        if (!matches) error="设备条件布防回执与请求不一致";
+        return matches;
+    }
     void disarmOne() {
         auto &t=currentTrack();
         if (phase!=Active || !t.running || t.stopping || !channel) return;
+        if ((deviceConditionPending && pendingDeviceRule.tag==selected) ||
+            (deviceConditionalActive && activeDeviceRule.tag==selected))
+            stopConditionalCapture("采集点已卸载");
         channel->send("DISARM "+selected.toLatin1());
         t.stopping=true;
         t.stopRequest.start();
@@ -1173,14 +1276,60 @@ struct PointPanel::Impl : QObject {
             bool ok=false;
             triggerNs=obj["triggerNs"].toString().toULongLong(&ok);
             if (!ok || !triggerNs || !host->conditionalSegment ||
-                !host->conditionalSegment(frame,triggerNs,error))
+                !host->conditionalSegment(frame,triggerNs,error)) {
+                if (deviceConditionPending || deviceConditionalActive)
+                    stopConditionalCapture("条件段写盘失败");
                 message("设备条件段未写入 · "+(error.isEmpty()?QString("格式或录制状态无效"):error));
+            }
             return;
         }
-        if (type=="condition-armed") return;
+        if (type=="condition-armed") {
+            if (!deviceConditionPending) {
+                message("收到未请求的设备条件布防回执");
+                return;
+            }
+            QString error;
+            if (!conditionAckMatches(obj,pendingDeviceRule,error) ||
+                !host->conditionalDeviceArmed ||
+                !host->conditionalDeviceArmed(pendingDeviceRule,error)) {
+                stopConditionalCapture("设备条件回执无效");
+                message(error.isEmpty()?QString("设备条件布防回执无效"):error);
+                return;
+            }
+            activeDeviceRule=pendingDeviceRule;
+            pendingDeviceRule={};
+            deviceConditionPending=false;
+            deviceConditionalActive=true;
+            conditionalActive=true;
+            conditional->setText("停止条件录制");
+            message(QString("设备条件录制已启动 · %1").arg(activeDeviceRule.tag));
+            controls();
+            return;
+        }
         if (type=="condition-rejected" || type=="condition-failed") {
             const auto messageText=obj["message"].toString("设备条件采集失败");
+            if (deviceConditionPending || deviceConditionalActive)
+                stopConditionalCapture("设备条件采集失败");
             message(messageText);
+            return;
+        }
+        if (type=="condition-disarmed") {
+            if (deviceConditionPending || deviceConditionalActive) {
+                const auto expectedTag=deviceConditionPending?pendingDeviceRule.tag:activeDeviceRule.tag;
+                if (obj.value("tag").toString()!=expectedTag) {
+                    message("设备条件停止回执与当前规则不一致");
+                    return;
+                }
+                QString error;
+                if (host->conditionalDeviceStop)
+                    host->conditionalDeviceStop("设备条件已停止",error);
+                deviceConditionPending=false;
+                deviceConditionalActive=false;
+                pendingDeviceRule={};
+                activeDeviceRule={};
+                conditionalActive=false;
+                controls();
+            }
             return;
         }
         quint64 deviceNs=0;

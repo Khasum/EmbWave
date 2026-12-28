@@ -201,11 +201,20 @@ struct DebugPage::Impl : QObject {
         point->conditionalStart=[this](const ConditionalPointRule &rule,QString &error) {
             return page->conditionalStart && page->conditionalStart(owner,rule,error);
         };
+        point->conditionalDeviceStart=[this](const ConditionalPointRule &rule,QString &error) {
+            return page->conditionalDeviceStart && page->conditionalDeviceStart(owner,rule,error);
+        };
+        point->conditionalDeviceArmed=[this](const ConditionalPointRule &rule,QString &error) {
+            return page->conditionalDeviceArmed && page->conditionalDeviceArmed(owner,rule,error);
+        };
         point->conditionalIngest=[this](const QByteArray &payload,QString &error) {
             return page->conditionalIngest && page->conditionalIngest(owner,payload,error);
         };
         point->conditionalStop=[this](const QString &reason,QString &error) {
             return page->conditionalStop && page->conditionalStop(owner,reason,error);
+        };
+        point->conditionalDeviceStop=[this](const QString &reason,QString &error) {
+            return page->conditionalDeviceStop && page->conditionalDeviceStop(owner,reason,error);
         };
         point->conditionalSegment=[this](const QByteArray &payload,quint64 deviceNs,QString &error) {
             return page->conditionalSegment && page->conditionalSegment(owner,payload,deviceNs,error);

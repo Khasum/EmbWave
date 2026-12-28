@@ -22,8 +22,11 @@ public:
     // PointPanel uses the same recording owner as the Watch page.
     std::function<void(Session*,const QByteArray&,quint64)> rawPointEvent;
     std::function<bool(Session*,const ConditionalPointRule&,QString&)> conditionalStart;
+    std::function<bool(Session*,const ConditionalPointRule&,QString&)> conditionalDeviceStart;
+    std::function<bool(Session*,const ConditionalPointRule&,QString&)> conditionalDeviceArmed;
     std::function<bool(Session*,const QByteArray&,QString&)> conditionalIngest;
     std::function<bool(Session*,const QString&,QString&)> conditionalStop;
+    std::function<bool(Session*,const QString&,QString&)> conditionalDeviceStop;
     std::function<bool(Session*,const QByteArray&,quint64,QString&)> conditionalSegment;
     // Low-rate catalog, capability and FAST-plan records for replay setup.
     std::function<void(Session*,const QByteArray&)> rawConfig;

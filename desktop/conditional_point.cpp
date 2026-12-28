@@ -50,6 +50,7 @@ QByteArray encodeConditionalSegment(const ConditionalPointRule &rule,
         {"preWindowNs",nsText(capture.preWindowNs)},
         {"postWindowNs",nsText(capture.postWindowNs)},
         {"repeat",capture.repeat},{"cooldownNs",nsText(capture.cooldownNs)},
+        {"historyCapacity",int(capture.historyCapacity)},
         {"triggerNs",nsText(segment.triggerNs)},
         {"firstNs",nsText(segment.firstNs)},{"lastNs",nsText(segment.lastNs)},
         {"preWindowComplete",segment.preWindowComplete},
@@ -90,6 +91,11 @@ bool decodeConditionalSegment(const QByteArray &payload,
         return fail("条件段窗口无效");
     if (!object.value("repeat").isBool()) return fail("条件段重复标志无效");
     capture.repeat=object.value("repeat").toBool();
+    if (object.contains("historyCapacity")) {
+        const int capacity=object.value("historyCapacity").toInt(-1);
+        if (capacity<=0 || capacity>65536) return fail("条件段缓存容量无效");
+        capture.historyCapacity=capacity;
+    }
     if (!readNs(object,"triggerNs",segment.triggerNs) ||
         !readNs(object,"firstNs",segment.firstNs) ||
         !readNs(object,"lastNs",segment.lastNs))

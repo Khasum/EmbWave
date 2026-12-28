@@ -10,7 +10,7 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 M11.5 的提交记录由 `point_impact_report` 离线测试校验。它会重新生成 78 组条件的报告，避免原始 JSONL、CSV 和交互图表发生静默偏差。
 
-**M13.2 条件捕获核心**　已新增可复用的预触发环形历史、阈值比较、后窗封存、重复冷却和异常中断状态机。离线回放可以按局部变量查找条件窗口并定位触发时间，实时 PointPanel 也支持显式配置条件规则，PointJson 适配器、EWREC `ConditionJson` 条件段和写盘桥接已通过校验测试。Linux 采集器已加入实验性的设备侧条件缓存旁路，桌面端默认仍走兼容路径，断线取回仍在后续开发中。[实现与边界](docs/m132-conditional-capture.md)
+**M13.2 条件捕获核心**　已新增可复用的预触发环形历史、阈值比较、后窗封存、重复冷却和异常中断状态机。离线回放可以按局部变量查找条件窗口并定位触发时间，实时 PointPanel 会优先使用支持能力的 Linux 采集器做设备侧缓存，旧采集器自动走 PointJson 兼容路径。两条路径都写入 EWREC `ConditionJson` 并通过规则回执和会话校验，断线取回仍在后续开发中。[实现与边界](docs/m132-conditional-capture.md)
 
 **M11.4 同帧跨点关联**　在接收、解析、算法和发送位置选择同一业务键，按设备时间查看各阶段耗时和端到端延迟。点击阶段可定位源码、历史 Watch 和波形，缺测、重复命中和顺序异常会单独标记。支持不同字段名和第二个键。[三线程试用步骤](docs/user-guide.md#46-按帧号查看跨线程阶段耗时) · [实际截图与验证结果](docs/m114-frame-correlation.md)
 
