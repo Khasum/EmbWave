@@ -8,6 +8,8 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 **M11.5 采集扰动评估**　在 Jetson AGX Orin 和 WSL2 上对照独跑、单点、四点及每点 0、1、4、8 个变量。切换 1、5、10 kHz，查看处理时间、超期、丢失、CPU 和协议流量。[测试结果与复现](docs/m115-point-impact.md) · [离线交互图表](docs/m115/report.html)（下载后打开）
 
+**M13.2 条件捕获核心**　已新增可复用的预触发环形历史、阈值比较、后窗封存、重复冷却和异常中断状态机。它先以传输无关方式通过 Windows 单元测试，实时规则编辑、设备侧缓存和 EWREC 条件段写入仍在后续开发中。[实现与边界](docs/m132-conditional-capture.md)
+
 **M11.4 同帧跨点关联**　在接收、解析、算法和发送位置选择同一业务键，按设备时间查看各阶段耗时和端到端延迟。点击阶段可定位源码、历史 Watch 和波形，缺测、重复命中和顺序异常会单独标记。支持不同字段名和第二个键。[三线程试用步骤](docs/user-guide.md#46-按帧号查看跨线程阶段耗时) · [实际截图与验证结果](docs/m114-frame-correlation.md)
 
 ![Windows 上位机通过 SSH 显示 Orin 三线程四点的单帧时序，选中 C 查看历史快照](docs/m114/orin-frame.png)

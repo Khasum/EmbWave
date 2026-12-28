@@ -115,6 +115,7 @@ add_library(monitor_ui STATIC
     desktop/frame_panel.cpp
     desktop/frame_compare_panel.cpp
     desktop/recording.cpp
+    desktop/capture_window.cpp
     desktop/replay_source.cpp
     desktop/replay_decoder.cpp
     desktop/replay_dialog.cpp
@@ -208,6 +209,9 @@ if(BUILD_TESTING)
     add_executable(recording_test tests/recording_test.cpp)
     target_link_libraries(recording_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME recording COMMAND recording_test)
+    add_executable(capture_window_test tests/capture_window_test.cpp)
+    target_link_libraries(capture_window_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME capture_window COMMAND capture_window_test)
     add_executable(replay_test tests/replay_test.cpp)
     target_link_libraries(replay_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME replay COMMAND replay_test)
