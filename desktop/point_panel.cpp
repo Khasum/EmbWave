@@ -280,6 +280,7 @@ struct PointPanel::Impl : QObject {
     bool deviceConditionStopPending=false;
     ConditionalPointRule pendingDeviceRule;
     ConditionalPointRule activeDeviceRule;
+    quint64 spoolCursor=0;
 
     Impl(PointPanel *panel,SourceView *src,QTabWidget *r,QTabWidget *b)
         :host(panel),source(src),right(r),bottom(b) {
@@ -560,6 +561,21 @@ struct PointPanel::Impl : QObject {
     }
     QByteArray deviceConditionOff(const QString &tag) const {
         return "CONDITION-OFF "+tag.toLatin1();
+    }
+    void requestSpool(const QByteArray &command) {
+        if (!channel) {
+            message("条件 spool 通道未连接");
+            return;
+        }
+        channel->send(command);
+    }
+    static bool jsonU64(const QJsonValue &value,quint64 &out) {
+        if (!value.isString()) return false;
+        bool ok=false;
+        const auto parsed=value.toString().toULongLong(&ok);
+        if (!ok) return false;
+        out=parsed;
+        return true;
     }
     void status(Phase next,const QString &s) {
         phase=next;
@@ -957,6 +973,7 @@ struct PointPanel::Impl : QObject {
         deviceConditionStopPending=false;
         pendingDeviceRule={};
         activeDeviceRule={};
+        spoolCursor=0;
         dropFrames();
         selected.clear();
         pendingQueries.clear();
@@ -1270,6 +1287,91 @@ struct PointPanel::Impl : QObject {
     void accept(const QByteArray &frame) {
         const auto obj=QJsonDocument::fromJson(frame).object();
         const auto type=obj["type"].toString();
+        if (type=="condition-spool-list" || type=="condition-spool-get") {
+            const bool includePayload=type=="condition-spool-get";
+            quint64 nextOrdinal=0;
+            const auto recordsValue=obj["records"];
+            if (!recordsValue.isArray() || !obj["hasMore"].isBool() ||
+                !jsonU64(obj["nextOrdinal"],nextOrdinal)) {
+                message("设备条件 spool 分页响应无效");
+                return;
+            }
+            quint64 previous=0;
+            int accepted=0;
+            for (const auto &value:recordsValue.toArray()) {
+                if (!value.isObject()) {
+                    message("设备条件 spool 记录格式无效");
+                    return;
+                }
+                const auto record=value.toObject();
+                quint64 ordinal=0,timestampNs=0;
+                const int bytes=record["bytes"].toInt(-1);
+                if (!jsonU64(record["ordinal"],ordinal) || !ordinal ||
+                    !jsonU64(record["timestampNs"],timestampNs) || !timestampNs ||
+                    ordinal<=previous || bytes<0 ||
+                    (nextOrdinal && ordinal>nextOrdinal)) {
+                    message("设备条件 spool 记录序号或时间无效");
+                    return;
+                }
+                previous=ordinal;
+                if (!includePayload) continue;
+                if (!record["payload"].isString()) {
+                    message("设备条件 spool 载荷格式无效");
+                    return;
+                }
+                const auto payload=record["payload"].toString().toUtf8();
+                if (payload.size()!=bytes) {
+                    message("设备条件 spool 载荷长度校验失败");
+                    return;
+                }
+                QJsonParseError parseError;
+                const auto segment=QJsonDocument::fromJson(payload,&parseError);
+                if (segment.isNull() || !segment.isObject() ||
+                    segment.object()["type"].toString()!="condition-segment" ||
+                    segment.object()["version"].toInt()!=1) {
+                    message("设备条件 spool 内层条件段无效");
+                    return;
+                }
+                quint64 triggerNs=0;
+                if (!jsonU64(segment.object()["triggerNs"],triggerNs) || !triggerNs) {
+                    message("设备条件 spool 条件段时间无效");
+                    return;
+                }
+                if (ordinal<=spoolCursor) continue;
+                if (!host->conditionalSegment) {
+                    message("当前录制没有条件段写入回调");
+                    return;
+                }
+                QString error;
+                if (!host->conditionalSegment(payload,triggerNs,error)) {
+                    message("设备条件 spool 段未写入 · "+
+                        (error.isEmpty()?QString("格式或录制状态无效"):error));
+                    return;
+                }
+                spoolCursor=ordinal;
+                ++accepted;
+            }
+            if (includePayload) {
+                const auto suffix=obj["hasMore"].toBool()?
+                    QString("，可从序号 %1 继续").arg(nextOrdinal):QString();
+                message(QString("设备条件 spool 已取回 %1 段%2").arg(accepted).arg(suffix));
+            } else {
+                message(QString("设备条件 spool 保留 %1 条记录%2")
+                    .arg(recordsValue.toArray().size())
+                    .arg(obj["hasMore"].toBool()?QString("，下一页序号 %1").arg(nextOrdinal):QString()));
+            }
+            return;
+        }
+        if (type=="condition-spool-rejected") {
+            message("设备条件 spool 请求失败 · "+
+                obj["message"].toString("设备拒绝了条件 spool 请求"));
+            return;
+        }
+        if (type=="condition-spool-cleared") {
+            spoolCursor=0;
+            message("设备条件 spool 已清空");
+            return;
+        }
         if (type=="condition-segment") {
             QString error;
             quint64 triggerNs=0;
@@ -1614,6 +1716,20 @@ void PointPanel::emitRecordingConfig() {
     if (!d->lastFrameConfig.isEmpty() && d->host->rawConfig) d->host->rawConfig(d->lastFrameConfig);
 }
 void PointPanel::stopConditional(const QString &reason) { d->stopConditionalCapture(reason); }
+void PointPanel::requestConditionSpoolList() {
+    d->requestSpool("CONDITION-SPOOL LIST");
+}
+void PointPanel::requestConditionSpoolGet(quint64 afterOrdinal,int limit,int maxBytes) {
+    if (limit<1 || limit>256 || maxBytes<1 || maxBytes>512*1024) {
+        d->message("条件 spool 分页参数超出允许范围");
+        return;
+    }
+    d->requestSpool("CONDITION-SPOOL GET "+QByteArray::number(afterOrdinal)+' '+
+                    QByteArray::number(limit)+' '+QByteArray::number(maxBytes));
+}
+void PointPanel::clearConditionSpool() {
+    d->requestSpool("CONDITION-SPOOL CLEAR");
+}
 void PointPanel::setTarget(QString id,QString name) {
     d->stopConditionalCapture("目标进程已切换");
     d->build=std::move(id);
@@ -1622,6 +1738,7 @@ void PointPanel::setTarget(QString id,QString name) {
 }
 void PointPanel::disconnectTarget() {
     d->build.clear();
+    d->spoolCursor=0;
     if (d->channel || !d->group.tracks.empty()) d->failed("原设备连接结束，保留历史。请重新选择进程。");
 }
 } // namespace monitor

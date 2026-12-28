@@ -32,6 +32,12 @@ public:
     void disconnectTarget();
     void emitRecordingConfig();
     void stopConditional(const QString &reason=QStringLiteral("录制停止"));
+    // Request persisted device-side condition segments on the point channel.
+    // GET payloads are validated and passed through conditionalSegment.
+    void requestConditionSpoolList();
+    void requestConditionSpoolGet(quint64 afterOrdinal=0,int limit=64,
+                                  int maxBytes=256*1024);
+    void clearConditionSpool();
     bool busy() const;
     void stop();
 private:

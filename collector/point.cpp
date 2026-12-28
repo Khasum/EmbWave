@@ -361,7 +361,10 @@ class SpoolWriter {
             const bool ok=store_.append(item.timestampNs,item.payload,&error);
             {
                 std::lock_guard lock(mutex_);
-                if (!ok && error_.empty()) error_=std::move(error);
+                if (!ok) {
+                    ++dropped_;
+                    if (error_.empty()) error_=std::move(error);
+                }
                 busy_=false;
                 ready_.notify_all();
             }
