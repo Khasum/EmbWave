@@ -1,6 +1,6 @@
 # M13.1 录制基础层
 
-当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列、RecordingController，以及 Session、DebugPage 和 PointPanel 三条实时链路的菜单式手动录制接线。离线回放页面仍待后续提交。
+当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列、RecordingController、三条实时链路的菜单式手动录制接线，以及 ReplaySource 和只读录制查看窗口。Watch、示波器和点事件模型的完整离线重放仍待后续提交。
 
 ## 已实现的容器
 
@@ -42,8 +42,8 @@ RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBo
 - DebugPage 的 EWF1 高速 Watch 批次。rawFastBlock 在 GUI 线程上于 FastHistory 校验成功后触发，设备时间取本批次最后一个有效行。
 - PointPanel 的点事件 JSON 和 FrameHistory 配置。rawEvent 在 GUI 线程上于 JSON 解码后触发，事件批次取第一个事件的设备时间，握手和配置帧的时间为 0。
 
-当前可以从桌面端点击开始录制并封存 EWREC1 文件，但还不能在桌面端直接打开并回放 M12.2 双帧比较。下一步是接入 ReplaySource、断线结束标记和只读离线工作区。
+当前可以从桌面端点击开始或停止录制，也可以打开 EWREC1 文件查看原始块、状态、序号和设备时间定位。查看窗口不会把原始载荷误解为业务值，也不会补齐 Gap。下一步是把 ReplaySource 的各类块适配到 LiveModel、FastHistory、PointHistory 和 M12.2 双帧比较视图，并补充断线结束标记。
 
 ## 验证
 
-Windows Release 下非集成 ctest 为 24/24 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调。WSL2 的 Linux 采集器回归为 12/12 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。
+Windows Release 下非集成 ctest 为 25/25 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调，replay 测试覆盖顺序游标、混合通道时间索引、Gap 保留和时间定位。WSL2 的 Linux 采集器回归为 12/12 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。

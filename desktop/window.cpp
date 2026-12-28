@@ -5,6 +5,7 @@
 #include "health_panel.h"
 #include "debug_page.h"
 #include "recording.h"
+#include "replay_dialog.h"
 #include "widgets.h"
 #include <QApplication>
 #include <QButtonGroup>
@@ -324,6 +325,7 @@ struct Window::Impl : QObject {
         auto *capture=w->menuBar()->addMenu("录制");
         recordStart=capture->addAction("开始录制",this,[this]{startRecording();});
         recordStop=capture->addAction("停止录制",this,[this]{stopRecording(true);});
+        capture->addAction("打开录制…",this,[this]{openRecording();});
         capture->addSeparator();
         capture->addAction("录制目录",this,[this]{
             const auto path=recording.path();
@@ -493,6 +495,14 @@ struct Window::Impl : QObject {
                          QString("录制未完整封存\n%1").arg(error);
         if (dropped) message+=QString("\n丢弃块 %1，已尽量写入 Gap 记录").arg(dropped);
         QMessageBox::information(window,ok?"录制完成":"录制异常",message);
+    }
+
+    void openRecording() {
+        const auto path=QFileDialog::getOpenFileName(window,"打开 EmbWave 录制",{},
+                                                      "EmbWave recording (*.ewr);;所有文件 (*.*)");
+        if (path.isEmpty()) return;
+        ReplayDialog dialog(path,window);
+        dialog.exec();
     }
 
     void resetPages(bool keepDashboard, bool keepProcess) {
