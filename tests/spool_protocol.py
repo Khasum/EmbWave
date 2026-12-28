@@ -82,6 +82,8 @@ def main(collector):
             discovery = wait_type(reader, "condition-spool-discover")
             check(discovery["ready"] is True and len(discovery["sessions"]) == 1,
                   "current spool discovery")
+            check(discovery["sessions"][0].get("hasRecords") is False,
+                  "empty spool discovery metadata")
             nonce = discovery["sessions"][0]["sessionNonce"]
             check(isinstance(nonce, str) and nonce, "discovered session nonce")
 

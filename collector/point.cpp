@@ -1046,7 +1046,8 @@ class Session {
             if (out.back()!='[') out+=',';
             out+="{\"sessionNonce\":"+jsonString(session.identity.sessionNonce)+
                 ",\"bytes\":\""+to_string(session.bytes)+
-                "\",\"modifiedNs\":\""+to_string(session.modifiedNs)+"\"}";
+                "\",\"modifiedNs\":\""+to_string(session.modifiedNs)+
+                "\",\"hasRecords\":"+(session.hasRecords?"true":"false")+"}";
         }
         out+="]"+spoolStatus()+"}";
         out_.send(out);

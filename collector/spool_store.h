@@ -43,6 +43,7 @@ struct Discovery {
     std::string name;
     uint64_t bytes=0;
     uint64_t modifiedNs=0;
+    bool hasRecords=false;
 };
 
 // A single-owner, append-only-on-disk spool for completed condition segments.

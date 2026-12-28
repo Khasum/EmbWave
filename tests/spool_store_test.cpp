@@ -1,5 +1,6 @@
 #include "spool_store.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -117,6 +118,8 @@ int main() {
     CHECK(discovered.size()==2);
     CHECK(discovered[0].identity.sessionNonce=="session-b" ||
           discovered[1].identity.sessionNonce=="session-b");
+    CHECK(std::all_of(discovered.cbegin(),discovered.cend(),
+                      [](const Discovery &item) { return item.hasRecords; }));
     for (const auto &item:discovered) {
         Config recoveredConfig=configuration(directory,item.identity.sessionNonce);
         SpoolStore recovered;

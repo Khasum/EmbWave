@@ -1323,7 +1323,7 @@ struct PointPanel::Impl : QObject {
                 return;
             }
             int valid=0;
-            QStringList nonces;
+            QStringList nonces,labels;
             for (const auto &value:sessions.toArray()) {
                 if (!value.isObject()) {
                     message("设备条件 spool 会话记录格式无效");
@@ -1333,18 +1333,26 @@ struct PointPanel::Impl : QObject {
                 quint64 bytes=0,modifiedNs=0;
                 const auto nonce=session["sessionNonce"].toString();
                 if (nonce.isEmpty() || !jsonU64(session["bytes"],bytes) ||
-                    !jsonU64(session["modifiedNs"],modifiedNs)) {
+                    !jsonU64(session["modifiedNs"],modifiedNs) ||
+                    (session.contains("hasRecords") && !session["hasRecords"].isBool())) {
                     message("设备条件 spool 会话身份或时间无效");
                     return;
                 }
                 ++valid;
                 nonces.append(nonce);
+                const auto state=session.contains("hasRecords")?
+                    (session["hasRecords"].toBool()?QStringLiteral("有记录"):QStringLiteral("空 session")):
+                    QStringLiteral("记录数未知");
+                labels.append(QString("%1   ·   %2   ·   文件 %3 B")
+                    .arg(nonce,state).arg(bytes));
             }
             message(QString("设备条件 spool 发现 %1 个历史会话，可用完整 session nonce 取回").arg(valid));
             if (nonces.isEmpty()) return;
             bool accepted=false;
-            const auto nonce=QInputDialog::getItem(settings,"取回历史条件段",
-                "选择 session nonce",nonces,0,false,&accepted);
+            const auto label=QInputDialog::getItem(settings,"取回历史条件段",
+                "选择 session nonce",labels,0,false,&accepted);
+            const auto index=labels.indexOf(label);
+            const auto nonce=index>=0?nonces.at(index):QString();
             if (accepted && !nonce.isEmpty()) {
                 host->requestConditionSpoolGetSession(nonce,0,64,256*1024);
                 message("正在取回历史设备条件段 · "+nonce);

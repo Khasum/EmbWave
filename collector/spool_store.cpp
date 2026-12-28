@@ -421,6 +421,7 @@ bool SpoolStore::discover(const std::string &directory,const Identity &identity,
         item.bytes=uint64_t(info.st_size);
         item.modifiedNs=uint64_t(info.st_mtim.tv_sec)*1000000000ULL+
             uint64_t(info.st_mtim.tv_nsec);
+        item.hasRecords=uint64_t(info.st_size)>uint64_t(sizeof(fixed))+identityLength;
         results.push_back(std::move(item));
     }
     std::sort(results.begin(),results.end(),[](const Discovery &a,const Discovery &b) {

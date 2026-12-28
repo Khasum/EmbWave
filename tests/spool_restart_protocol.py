@@ -159,6 +159,9 @@ def main(collector):
                 check(discovery.get("ready") is True and
                       any(row.get("sessionNonce") == old_nonce for row in sessions),
                       "historical session discovery after collector restart")
+                old = next(row for row in sessions if row.get("sessionNonce") == old_nonce)
+                check(old.get("hasRecords") is True,
+                      "non-empty historical discovery metadata")
                 send(second, f"CONDITION-SPOOL GET-SESSION {old_nonce}")
                 page = wait_type(second, "condition-spool-get")
                 check(page.get("ready") is True and page.get("historical") is True and
