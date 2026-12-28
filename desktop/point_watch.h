@@ -137,6 +137,17 @@ public:
         return result;
     }
 
+    void restoreSelection(const QList<PointField> &chosen) {
+        const QSignalBlocker guard(tree);
+        selected.clear();
+        for (const auto &f:chosen) {
+            if (f.id<0 || f.id>=fields.size() || !fields.at(f.id).reason.isEmpty()) continue;
+            selected.append(f.id);
+            tree->topLevelItem(f.id)->setCheckState(0,Qt::Checked);
+        }
+        describe();
+    }
+
     void clearValues() {
         const QSignalBlocker guard(tree);
         for (const auto &f:fields) if(f.reason.isEmpty()) {

@@ -56,6 +56,7 @@ foreach ($arch in 'linux-arm64','linux-x86_64') {
             !$strings.Contains("embwave-collector $($program.VersionInfo.FileVersion)`0") -or
             !$strings.Contains('--managed') -or !$strings.Contains("--watch"+[char]0) -or
             !$strings.Contains('--point') -or !$strings.Contains('LOCALS ') -or !$strings.Contains('libdw.so.1') -or
+            !$strings.Contains('GROUP ') -or !$strings.Contains('SLOTS ') -or
             !$strings.Contains('--watch-info') -or !$strings.Contains('EWF1') -or
             !$strings.Contains('--watch-run') -or !$strings.Contains('process_diagnostics') -or
             !$strings.Contains('monotonic_raw_ns')) { throw "Wrong architecture or incompatible collector in $source" }
@@ -92,7 +93,7 @@ while ($pending.Count -gt 0) {
 Set-Content -LiteralPath (Join-Path $dest 'qt.conf') -Value "[Paths]$([Environment]::NewLine)Plugins=." -Encoding ascii
 
 & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Stage $dest -BuildDir $BuildDir
-foreach ($name in 'LICENSE', 'docs/user-guide.md', 'docs/compatibility.md', 'examples/watch_signals.cpp', 'examples/point_pipeline.cpp', 'examples/point_locals.cpp') {
+foreach ($name in 'LICENSE', 'docs/user-guide.md', 'docs/compatibility.md', 'examples/watch_signals.cpp', 'examples/point_pipeline.cpp', 'examples/point_locals.cpp', 'examples/point_multi.cpp') {
     $file = Join-Path $dest $name
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $file

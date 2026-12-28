@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EmbWave VERSION 0.5.0 LANGUAGES CXX)
-set(EMBWAVE_MILESTONE "M11.2")
+project(EmbWave VERSION 0.6.0 LANGUAGES CXX)
+set(EMBWAVE_MILESTONE "M11.3")
 include(CTest)
 
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
@@ -43,6 +43,10 @@ if(EMBWAVE_BUILD_COLLECTOR)
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/point_locals_limits.py"
                     $<TARGET_FILE:embwave-collector> "${CMAKE_CXX_COMPILER}")
                 set_tests_properties(point_locals_limits PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 LABELS hardware)
+                add_test(NAME point_multi_live COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/point_multi_live.py"
+                    $<TARGET_FILE:embwave-collector> $<TARGET_FILE:point-multi>)
+                set_tests_properties(point_multi_live PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77 LABELS hardware)
             endif()
         endif()
     endif()
@@ -96,6 +100,7 @@ add_library(monitor_ui STATIC
     desktop/debug_page.cpp
     desktop/point_panel.cpp
     desktop/point_history.cpp
+    desktop/point_group.cpp
     desktop/fast_history.cpp
     desktop/source_view.cpp
     desktop/source_index.cpp
@@ -156,10 +161,17 @@ if(BUILD_TESTING)
     add_executable(point_history_test tests/point_history_test.cpp)
     target_link_libraries(point_history_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME point_history COMMAND point_history_test)
+    add_executable(point_group_test tests/point_group_test.cpp)
+    target_link_libraries(point_group_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME point_group COMMAND point_group_test)
     add_executable(point_ui_live tests/point_ui_live.cpp)
     target_link_libraries(point_ui_live PRIVATE monitor_ui Qt6::Test)
     add_test(NAME point_ui_live COMMAND point_ui_live -platform offscreen)
     set_tests_properties(point_ui_live PROPERTIES TIMEOUT 125 SKIP_RETURN_CODE 77 LABELS integration)
+    add_executable(point_multi_ui_live tests/point_multi_ui_live.cpp)
+    target_link_libraries(point_multi_ui_live PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME point_multi_ui_live COMMAND point_multi_ui_live -platform offscreen)
+    set_tests_properties(point_multi_ui_live PROPERTIES TIMEOUT 135 SKIP_RETURN_CODE 77 LABELS integration)
     add_executable(fast_history_test tests/fast_history_test.cpp)
     target_link_libraries(fast_history_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME fast_history COMMAND fast_history_test)

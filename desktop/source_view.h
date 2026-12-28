@@ -2,6 +2,7 @@
 
 #include "source_transport.h"
 
+#include <QList>
 #include <QWidget>
 #include <memory>
 #include <optional>
@@ -18,6 +19,12 @@ struct SourcePoint {
     bool operator==(const SourcePoint&) const = default;
 };
 
+struct SourceMark {
+    SourcePoint point;
+    QString tag;
+    bool active=false;
+};
+
 class SourceView final : public QWidget {
 public:
     explicit SourceView(QWidget *parent = nullptr);
@@ -27,6 +34,8 @@ public:
     void clearTarget();
     std::function<void(const SourcePoint&)> pointRequested;
     void setPoint(std::optional<SourcePoint> point,bool armed);
+    void setPoints(const QList<SourceMark> &marks,const QString &selected,bool busy);
+    void revealPoint(const SourcePoint &point);
     bool canArm(const SourcePoint &point) const;
 
 private:

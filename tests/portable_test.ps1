@@ -46,6 +46,8 @@ try {
     Assert-EmbWaveRejection 'Missing mandatory file in manifest: examples/point_pipeline.cpp'
     [IO.File]::WriteAllLines($list, [string[]]($lines -notmatch '  examples/point_locals.cpp$'))
     Assert-EmbWaveRejection 'Missing mandatory file in manifest: examples/point_locals.cpp'
+    [IO.File]::WriteAllLines($list, [string[]]($lines -notmatch '  examples/point_multi.cpp$'))
+    Assert-EmbWaveRejection 'Missing mandatory file in manifest: examples/point_multi.cpp'
     [IO.File]::WriteAllLines($list, $lines)
     Remove-Item -LiteralPath (Join-Path $base 'collectors/linux-arm64/embwave-collector')
     Assert-EmbWaveRejection 'Missing files: collectors/linux-arm64/embwave-collector'

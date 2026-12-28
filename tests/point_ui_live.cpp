@@ -122,7 +122,8 @@ int main(int argc,char **argv) {
     auto *scope=page.findChild<QWidget*>("pointScope");
     auto *cursor=page.findChild<QLabel*>("pointCursor");
     const QStringList keys{"frame_id","residual","velocity"};
-    QList<QTreeWidgetItem*> fields;
+    auto *budget=page.findChild<QLabel*>("pointBudget");
+    CHECK(budget);
     if (snapshot) {
         stage="DWARF catalog";
         CHECK(watch && watch->isVisible() && scope && cursor);
@@ -132,7 +133,6 @@ int main(int argc,char **argv) {
             auto *field=entries.front();
             CHECK(field->flags().testFlag(Qt::ItemIsUserCheckable));
             field->setCheckState(0,Qt::Checked);
-            fields.append(field);
         }
         auto unavailable=watch->findItems("echoes",Qt::MatchExactly);
         CHECK(unavailable.size()==1 && !unavailable.front()->text(3).isEmpty() &&
@@ -161,7 +161,7 @@ int main(int argc,char **argv) {
         every->setValue(n);
         CHECK(confirm(false) && !unload->isEnabled());
         CHECK(confirm(true));
-        CHECK(QTest::qWaitFor([&]{return count()>=(n==1?230:4);},9000));
+        CHECK(QTest::qWaitFor([&]{return budget->property("running").toInt()==1 && count()>=(n==1?230:4);},9000));
         CHECK(!select->isEnabled() && !threads->isEnabled() && !remove->isEnabled());
         CHECK(!page.findChild<QComboBox*>("debugTarget")->isEnabled());
         CHECK(table->model()->index(0,3).data().toInt()==tid);
@@ -175,12 +175,17 @@ int main(int argc,char **argv) {
                 const auto ordinal=m->index(row,0).data().toULongLong();
                 if (!ordinal || cursor->property("ordinal").toULongLong()!=ordinal ||
                     scope->property("ordinal").toULongLong()!=ordinal) return false;
-                for (int i=0;i<3;++i)
-                    if (fields.at(i)->text(1)!=m->index(row,5+i).data().toString()) return false;
-                const auto id=fields[0]->text(1).toULongLong();
+                QStringList values;
+                for (int i=0;i<3;++i) {
+                    const auto rows=watch->findItems(keys[i],Qt::MatchExactly);
+                    if (rows.size()!=1) return false;
+                    values.append(rows.front()->text(1));
+                    if (values.back()!=m->index(row,5+i).data().toString()) return false;
+                }
+                const auto id=values[0].toULongLong();
                 const int expected=int(id&255)-128;
-                return id>(1ULL<<53) && fields[1]->text(1)==QString::number(expected) &&
-                       fields[2]->text(1).toDouble()==expected*0.25;
+                return id>(1ULL<<53) && values[1]==QString::number(expected) &&
+                       values[2].toDouble()==expected*0.25;
             };
             CHECK(matches(0));
             QTest::mouseClick(table->viewport(),Qt::LeftButton,Qt::NoModifier,
@@ -258,8 +263,18 @@ int main(int argc,char **argv) {
             const auto rows=watch->findItems("velocity",Qt::MatchExactly);
             const bool after=QString(statement).startsWith("counter");
             CHECK(rows.size()==1 && rows.front()->flags().testFlag(Qt::ItemIsUserCheckable)==after);
-            CHECK(rows.front()->checkState(0)==Qt::Unchecked && !count());
+            // M11.3 keeps the old point and restores its own selection and history.
+            CHECK(rows.front()->checkState(0)==(after?Qt::Checked:Qt::Unchecked));
+            CHECK(after?count()>0:!count());
         }
+        auto *points=page.findChild<QTreeWidget*>("pointList");
+        CHECK(points && points->topLevelItemCount()==2);
+        points->topLevelItem(0)->setCheckState(0,Qt::Unchecked);
+        points->setCurrentItem(points->topLevelItem(1));
+        remove->click();
+        CHECK(points->topLevelItemCount()==1 && count()>0 && points->isVisible() && !arm->isEnabled());
+        points->topLevelItem(0)->setCheckState(0,Qt::Checked);
+        CHECK(arm->isEnabled());
         qInfo("PASS new instruction refresh, pre-declaration field unavailable");
     }
     stage="remove / refresh / disconnect";

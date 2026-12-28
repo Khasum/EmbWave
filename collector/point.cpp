@@ -45,6 +45,8 @@ constexpr uint64_t idleNs = 500000000ULL;
 constexpr size_t maxThreads = 8192;
 constexpr unsigned stackBytes = 1024;
 constexpr unsigned maxFields = 8;
+constexpr unsigned maxPoints = 16;
+constexpr unsigned ringLimit = 128*1024;
 
 #if defined(__aarch64__)
 constexpr unsigned spReg=PERF_REG_ARM64_SP;
@@ -336,11 +338,13 @@ struct Mapping {
     perf_event_mmap_page *meta=nullptr;
     size_t bytes=0;
     ~Mapping() {if (meta) munmap(meta,bytes);}
-    void setup(int fd) {
+    void setup(int fd,unsigned budget) {
         const long page=sysconf(_SC_PAGESIZE);
         if (page<=0 || page>65536) throw Error("unsupported","不支持的设备页大小");
-        bytes=(1+131072/size_t(page))*size_t(page);
+        bytes=(1+std::max<size_t>(1,budget/size_t(page)))*size_t(page);
         void *p=mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+        if (p==MAP_FAILED && (errno==ENOMEM || errno==EPERM || errno==EACCES))
+            throw Error("memlock","无法映射 Perf 缓冲区，请检查锁定内存额度或减少采集点。");
         if (p==MAP_FAILED) perfFailure();
         meta=static_cast<perf_event_mmap_page*>(p);
         if (!meta->data_size || meta->data_offset>bytes || meta->data_size>bytes-meta->data_offset)
@@ -496,14 +500,58 @@ struct Selection {
     }
 };
 
+perf_event_attr breakpoint(const Target &target,uint64_t pc) {
+    perf_event_attr a{};
+    a.size=sizeof(a);
+    a.type=PERF_TYPE_BREAKPOINT;
+    a.bp_type=HW_BREAKPOINT_X;
+    a.bp_len=target.machine==EM_AARCH64?HW_BREAKPOINT_LEN_4:HW_BREAKPOINT_LEN_8;
+    a.bp_addr=pc;
+    a.pinned=1;
+    a.disabled=1;
+    a.exclude_kernel=1;
+    a.exclude_hv=1;
+    return a;
+}
+
+// Disabled, pinned perf events reserve execution slots without triggering
+// the instruction. Release every descriptor before reporting the result.
+unsigned availableSlots(const Target &target,int tid,string_view start,uint64_t offset) {
+    target.check();
+    File thread(target.openThread(tid));
+    if (thread.fd<0) ioFailure(true);
+    if (taskInfo(thread.fd,true).start!=start) threadGone();
+    auto attr=breakpoint(target,target.address(offset));
+    std::array<File,maxPoints> probes;
+    unsigned n=0;
+    for (;n<probes.size();++n) {
+        probes[n].fd=int(syscall(__NR_perf_event_open,&attr,tid,-1,-1,PERF_FLAG_FD_CLOEXEC));
+        if (probes[n].fd<0) {
+            if (errno==ENOSPC || errno==EBUSY) break;
+            perfFailure();
+        }
+    }
+    target.check();
+    if (taskInfo(thread.fd,true).start!=start) threadGone();
+    return n;
+}
+
+struct Config {
+    string tag;
+    int tid;
+    string start;
+    uint64_t offset,every;
+    Selection selection;
+};
+
 class Point {
     const Target &target_;
     int tid_;
-    string start_;
+    string start_,suffix_;
     File thread_,event_;
     Mapping ring_;
     Selection selection_;
-    uint64_t pc_,every_,tail_=0,lastTime_=0,hits_=0,samples_=0,lost_=0,throttle_=0;
+    uint64_t offset_,pc_,every_,tail_=0,lastTime_=0,hits_=0,samples_=0,lost_=0,throttle_=0;
     uint64_t nextReport_=0;
     bool armed_=false;
 
@@ -521,7 +569,7 @@ class Point {
         hits_=c.hits;
     }
     string totals() const {
-        return ",\"hits\":\""+to_string(hits_)+"\",\"lost\":\""+to_string(lost_)+
+        return suffix_+",\"hits\":\""+to_string(hits_)+"\",\"lost\":\""+to_string(lost_)+
             "\",\"throttle\":\""+to_string(throttle_)+"\"";
     }
     void batch(Channel &out,const string &rows) {
@@ -529,25 +577,18 @@ class Point {
         nextReport_=monotonicNs()+idleNs;
     }
 public:
-    Point(const Target &target,int tid,string_view start,uint64_t offset,uint64_t every,Selection selection)
-        : target_(target),tid_(tid),start_(start),thread_(target.openThread(tid)),
-          selection_(std::move(selection)),pc_(target.address(offset)),every_(every) {
-        if (thread_.fd<0) threadGone();
+    Point(const Target &target,const Config &cfg,unsigned budget)
+        : target_(target),tid_(cfg.tid),start_(cfg.start),
+          suffix_(cfg.tag.empty()?"":",\"tag\":"+jsonString(cfg.tag)),
+          selection_(cfg.selection),offset_(cfg.offset),pc_(target.address(offset_)),every_(cfg.every) {
+        thread_.fd=target.openThread(tid_);
+        if (thread_.fd<0) ioFailure(true);
         check();
-        perf_event_attr a{};
-        a.size=sizeof(a);
-        a.type=PERF_TYPE_BREAKPOINT;
-        a.bp_type=HW_BREAKPOINT_X;
-        a.bp_len=target_.machine==EM_AARCH64?HW_BREAKPOINT_LEN_4:HW_BREAKPOINT_LEN_8;
-        a.bp_addr=pc_;
-        a.pinned=1;
-        a.disabled=1;
-        a.exclude_kernel=1;
-        a.exclude_hv=1;
+        auto a=breakpoint(target_,pc_);
         a.comm=1;
         a.comm_exec=1;
         a.read_format=PERF_FORMAT_TOTAL_TIME_ENABLED|PERF_FORMAT_TOTAL_TIME_RUNNING;
-        a.sample_period=every;
+        a.sample_period=every_;
         // Do not request PERF_SAMPLE_PERIOD, which can alter
         // every-N semantics on the software-event path in older kernels.
         a.sample_type=PERF_SAMPLE_IP|PERF_SAMPLE_TID|PERF_SAMPLE_TIME|PERF_SAMPLE_CPU;
@@ -561,32 +602,37 @@ public:
         }
         a.use_clockid=1;
         a.clockid=CLOCK_MONOTONIC;
-        a.wakeup_events=selection_.stack?16:256;
-        event_.fd=int(syscall(__NR_perf_event_open,&a,tid,-1,-1,PERF_FLAG_FD_CLOEXEC));
+        const unsigned recordBudget=selection_.stack?2048:selection_.mask?192:80;
+        a.wakeup_events=std::max(1U,std::min(selection_.stack?16U:256U,budget/recordBudget));
+        event_.fd=int(syscall(__NR_perf_event_open,&a,tid_,-1,-1,PERF_FLAG_FD_CLOEXEC));
         if (event_.fd<0) perfFailure();
-        ring_.setup(event_.fd);
+        ring_.setup(event_.fd,budget);
+    }
+    void enable() {
         // perf_event_open accepts a numeric TID. Recheck the original pinned
         // task directory after opening, before enabling the event.
         check();
         if (ioctl(event_.fd,PERF_EVENT_IOC_ENABLE,0)<0) perfFailure();
         armed_=true;
     }
+    void disable() {
+        if (armed_ && ioctl(event_.fd,PERF_EVENT_IOC_DISABLE,0)<0) perfFailure();
+        armed_=false;
+    }
     ~Point() {
         if (armed_) ioctl(event_.fd,PERF_EVENT_IOC_DISABLE,0);
     }
     int fd() const {return event_.fd;}
-    void announce(Channel &out) {
+    string acknowledgement() {
         check();
         readCount();
-        out.send("{\"type\":\"armed\",\"tid\":"+to_string(tid_)+",\"every\":"+to_string(every_)+
-                 ",\"pc\":\""+to_string(pc_)+"\""+selection_.confirmed()+"}");
         nextReport_=monotonicNs()+idleNs;
+        return "{\"type\":\"armed\",\"tid\":"+to_string(tid_)+",\"every\":"+to_string(every_)+
+               ",\"offset\":\""+to_string(offset_)+"\",\"pc\":\""+to_string(pc_)+"\""+
+               selection_.confirmed()+suffix_+"}";
     }
     void drain(Channel &out,bool finish) {
-        if (finish) {
-            if (ioctl(event_.fd,PERF_EVENT_IOC_DISABLE,0)<0) perfFailure();
-            armed_=false;
-        }
+        if (finish) disable();
         auto *meta=ring_.meta;
         const uint64_t head=__atomic_load_n(&meta->data_head,__ATOMIC_ACQUIRE);
         check();
@@ -636,14 +682,43 @@ public:
     bool throttled() const {return throttle_!=0;}
 };
 
+string_view take(string_view &args,char separator=' ') {
+    const auto end=args.find(separator);
+    const auto field=args.substr(0,end);
+    if (field.empty() || (end!=args.npos && end+1==args.size()))
+        throw Error("command","采集点参数不完整");
+    args.remove_prefix(end==args.npos?args.size():end+1);
+    return field;
+}
+
+int threadId(string_view arg) {
+    const auto n=number(arg);
+    if (!n || n>INT32_MAX) throw Error("command","线程编号超出允许范围");
+    return int(n);
+}
+
+string problem(const char *type,const string &tag,const Error &e) {
+    return "{\"type\":"+jsonString(type)+",\"tag\":"+jsonString(tag)+
+           ",\"code\":"+jsonString(e.code)+",\"message\":"+jsonString(e.what())+"}";
+}
+
 class Session {
+    struct Active {
+        string tag; // Empty only for the original single ARM protocol.
+        std::unique_ptr<Point> point;
+    };
     Target target_;
-    std::unique_ptr<Point> point_;
+    std::vector<Active> active_;
+    bool lastGroup_=false;
     Channel &out_;
     uint64_t expires_=monotonicNs()+leaseNs,next_=0;
     string input_;
-    Catalogue catalogue_;
-    uint64_t cataloguedOffset_=0;
+    std::deque<std::pair<uint64_t,Catalogue>> catalogues_;
+
+    void validateBuild(string_view &args) const {
+        if (take(args)!=target_.build)
+            throw Error("build","采集点 Build ID 与运行映像不匹配，请重新选择进程");
+    }
 
     void locals(string_view args) {
         const auto space=args.find(' ');
@@ -654,67 +729,187 @@ class Session {
         target_.address(offset);
         // Cache only the device's own validated location plan. The desktop
         // selects IDs, never registers, addresses, byte counts or expressions.
-        catalogue_={};
-        try {
-            catalogue_=inspect(target_.exe.fd,offset);
-        } catch (const std::runtime_error &e) {
-            // Missing or unreadable symbols must not prevent event-only use.
-            catalogue_.note=e.what();
-        }
+        auto catalogue=inspect(target_.exe.fd,offset);
         target_.check();
-        cataloguedOffset_=offset;
         string s="{\"type\":\"locals\",\"buildId\":"+jsonString(target_.build)+
-                 ",\"offset\":\""+to_string(offset)+"\",\"note\":"+jsonString(catalogue_.note)+",\"fields\":[";
-        for (size_t i=0;i<catalogue_.fields.size();++i) {
-            const auto &f=catalogue_.fields[i];
+                 ",\"offset\":\""+to_string(offset)+"\",\"note\":"+jsonString(catalogue.note)+",\"fields\":[";
+        for (size_t i=0;i<catalogue.fields.size();++i) {
+            const auto &f=catalogue.fields[i];
             if (i) s+=',';
             const string reason=f.reason.empty() && !supported(f)?"当前架构不支持此类型或寄存器":f.reason;
             s+="{\"id\":"+to_string(i)+",\"name\":"+jsonString(f.name)+",\"type\":"+jsonString(f.type)+
                 ",\"location\":"+jsonString(f.location)+",\"reason\":"+jsonString(reason)+
                 ",\"kind\":"+jsonString(string(1,f.kind))+",\"bytes\":"+to_string(f.bytes)+"}";
         }
+        const auto old=std::find_if(catalogues_.begin(),catalogues_.end(),
+            [offset](const auto &entry){return entry.first==offset;});
+        if (old!=catalogues_.end()) catalogues_.erase(old);
+        catalogues_.emplace_front(offset,std::move(catalogue));
+        if (catalogues_.size()>2*maxPoints) catalogues_.pop_back();
         out_.send(s+"]}");
         next_=monotonicNs()+idleNs;
     }
 
-    void arm(string_view args) {
-        std::array<string_view,5> fields{};
-        for (auto &field:fields) {
-            const auto end=args.find(' ');
-            field=args.substr(0,end);
-            if (field.empty()) throw Error("command","采集点参数不完整");
-            args.remove_prefix(end==args.npos?args.size():end+1);
+    Config parsePoint(string_view args,const string &tag) const {
+        const char separator=tag.empty()?' ':':';
+        Config cfg{};
+        cfg.tag=tag;
+        cfg.tid=threadId(take(args,separator));
+        cfg.start=take(args,separator);
+        number(cfg.start);
+        cfg.offset=number(take(args,separator));
+        cfg.every=number(take(args,separator));
+        if (!cfg.every || cfg.every>1000000)
+            throw Error("command","抽样间隔超出允许范围");
+        if (tag.empty() && args.empty()) return cfg;
+        if (!tag.empty() && args=="-") return cfg;
+        if (args.empty()) throw Error("command","请选择变量编号或使用 - 仅记录事件");
+        const auto found=std::find_if(catalogues_.begin(),catalogues_.end(),
+            [&](const auto &entry){return entry.first==cfg.offset;});
+        if (found==catalogues_.end() || found->second.fields.empty() ||
+            (tag.empty() && found!=catalogues_.begin()))
+            throw Error("locals","请先获取当前采集点的局部变量目录。");
+        cfg.selection.select(found->second,args);
+        return cfg;
+    }
+
+    void slots(string_view args) {
+        validateBuild(args);
+        const auto tid=threadId(take(args));
+        const auto start=take(args);
+        number(start);
+        const auto n=availableSlots(target_,tid,start,number(args));
+        out_.send("{\"type\":\"slots\",\"tid\":"+to_string(tid)+
+                  ",\"available\":"+to_string(n)+",\"capped\":"+(n==maxPoints?"true":"false")+"}");
+    }
+
+    void arm(string_view args,bool group,string &tag) {
+        lastGroup_=group;
+        validateBuild(args);
+        std::vector<Config> plan;
+        if (!group) plan.push_back(parsePoint(args,{}));
+        else while (!args.empty()) {
+            tag.clear();
+            auto item=take(args);
+            const auto id=take(item,':');
+            if (plan.size()>=maxPoints || id.size()!=1 || id[0]<'A' || id[0]>'P')
+                throw Error("command","采集点编号必须为 A 至 P，最多 16 个点");
+            tag=id;
+            auto cfg=parsePoint(item,tag);
+            for (const auto &other:plan) {
+                if (other.tag==tag) throw Error("duplicate","采集点编号重复");
+                if (other.tid==cfg.tid && other.offset==cfg.offset)
+                    throw Error("duplicate","同一线程上的相同指令只能配置一个采集点");
+            }
+            plan.push_back(std::move(cfg));
         }
-        if (fields[0]!=target_.build) throw Error("build","采集点 Build ID 与运行映像不匹配，请重新选择进程");
-        const auto tid=number(fields[1]),offset=number(fields[3]),every=number(fields[4]);
-        number(fields[2]);
-        if (!tid || tid>INT32_MAX || !every || every>1000000)
-            throw Error("command","线程或抽样间隔超出允许范围");
-        target_.check();
-        Selection selection;
-        if (!args.empty()) {
-            if (offset!=cataloguedOffset_ || catalogue_.fields.empty())
-                throw Error("locals","请先获取当前采集点的局部变量目录。");
-            selection.select(catalogue_,args);
+        if (plan.empty()) throw Error("command","请至少配置一个采集点");
+
+        // Keep the nominal total data-ring budget within 384 KiB. Each
+        // mapping needs one extra metadata page and at least one data page.
+        unsigned bytes=ringLimit;
+        while (plan.size()*bytes>3*ringLimit) bytes/=2;
+        std::vector<Active> pending;
+        for (;;) {
+            try {
+                for (const auto &cfg:plan) {
+                    tag=cfg.tag;
+                    pending.push_back({tag,std::make_unique<Point>(target_,cfg,bytes)});
+                }
+                break;
+            } catch (const Error &e) {
+                // All descriptors are still disabled. Roll back before
+                // retrying with smaller rings on low-memlock devices.
+                if (string_view(e.code)!="memlock" || !group || bytes<=16384 ||
+                    bytes<=sysconf(_SC_PAGESIZE)) throw;
+                pending.clear();
+                bytes/=2;
+            }
         }
-        point_=std::make_unique<Point>(target_,int(tid),fields[2],offset,every,std::move(selection));
-        point_->announce(out_);
+        // No success is published before every point has passed. Enabling is
+        // sequential, not simultaneous. Destruction unwinds a partial start.
+        for (auto &a:pending) {
+            tag=a.tag;
+            a.point->enable();
+        }
+        std::vector<string> replies;
+        for (auto &a:pending) {
+            tag=a.tag;
+            replies.push_back(a.point->acknowledgement());
+        }
+        active_=std::move(pending);
+        for (const auto &s:replies) out_.send(s);
+        if (group) out_.send("{\"type\":\"started\",\"count\":"+to_string(active_.size())+"}");
         next_=monotonicNs()+flushNs;
+    }
+
+    void failed(Active &a,const Error &e) {
+        const string_view code=e.code;
+        // An invalid process image, permission loss or a broken channel
+        // invalidates all points. A retired worker only affects its own tags.
+        if (a.tag.empty() || (code!="thread" && code!="slots" && code!="perf" && code!="throttle"))
+            throw e;
+        target_.check();
+        a.point.reset();
+        out_.send(problem("failed",a.tag,e));
+    }
+    void prune() {
+        active_.erase(std::remove_if(active_.begin(),active_.end(),
+                        [](const auto &a){return !a.point;}),active_.end());
+        if (active_.empty()) {
+            if (lastGroup_) out_.send("{\"type\":\"ended\"}");
+            next_=monotonicNs()+idleNs;
+        }
+    }
+    void disarm(string_view tag) {
+        // A thread may have exited while DISARM was in flight. Its terminal
+        // acknowledgement (and possibly ended) was already sent by drain().
+        if (active_.empty()) return;
+        // Disable all selected descriptors first. Draining a busy ring must
+        // not prolong execution of the other breakpoints in the group.
+        for (auto &a:active_) {
+            if (!tag.empty() && tag!=a.tag) continue;
+            try {a.point->disable();}
+            catch (const Error &e) {failed(a,e);}
+        }
+        for (auto &a:active_) {
+            if (!a.point || (!tag.empty() && tag!=a.tag)) continue;
+            try {
+                a.point->drain(out_,true);
+                a.point.reset();
+            } catch (const Error &e) {failed(a,e);}
+        }
+        prune();
     }
     bool command(string_view line) {
         if (line=="STOP") return false;
         if (line=="PING") expires_=monotonicNs()+leaseNs;
-        else if (!point_ && line=="LIST") {
+        else if (active_.empty() && line=="LIST") {
             out_.send(target_.list());
             next_=monotonicNs()+idleNs;
-        } else if (!point_ && line.substr(0,7)=="LOCALS ") {
+        } else if (active_.empty() && line.substr(0,7)=="LOCALS ") {
             locals(line.substr(7));
-        } else if (!point_ && line.substr(0,4)=="ARM ") {
-            arm(line.substr(4));
-        } else if (point_ && line=="DISARM") {
-            point_->drain(out_,true);
-            point_.reset();
-            next_=monotonicNs()+idleNs;
+        } else if (active_.empty() && line.substr(0,4)=="ARM ") {
+            string tag;
+            arm(line.substr(4),false,tag);
+        } else if (line.substr(0,6)=="GROUP " || line.substr(0,6)=="SLOTS ") {
+            string tag;
+            try {
+                if (line.front()=='S') slots(line.substr(6));
+                else {
+                    if (!active_.empty()) throw Error("busy","请先卸载正在运行的采集点。");
+                    arm(line.substr(6),true,tag);
+                }
+            } catch (const Error &e) {
+                if (string_view(e.code)=="overload" || string_view(e.code)=="identity") throw;
+                target_.check();
+                out_.send(problem("rejected",tag,e));
+            }
+        } else if ((!active_.empty() || lastGroup_) && line=="DISARM") {
+            disarm({});
+        } else if (lastGroup_ && line.size()==8 && line.substr(0,7)=="DISARM " &&
+                   line[7]>='A' && line[7]<='P') {
+            disarm(line.substr(7));
         } else throw Error("command","无效的采集点命令或当前状态不允许此操作");
         return true;
     }
@@ -727,7 +922,7 @@ class Session {
                 if (!command(input_)) return false;
                 input_.clear();
             } else {
-                if (input_.size()>=256) throw Error("command","采集点指令过长");
+                if (input_.size()>=4096) throw Error("command","采集点指令过长");
                 input_+=buf[i];
             }
         }
@@ -742,25 +937,39 @@ public:
             const auto now=monotonicNs();
             out_.check(now);
             if (now>=expires_) throw Error("timeout","采集点控制心跳超时，已停止采集");
-            pollfd fds[]={{STDIN_FILENO,POLLIN,0},{STDOUT_FILENO,short(out_.pending()?POLLOUT:0),0},
-                         {point_?point_->fd():-1,POLLIN,0}};
+            pollfd fds[maxPoints+2]={{STDIN_FILENO,POLLIN,0},
+                                     {STDOUT_FILENO,short(out_.pending()?POLLOUT:0),0}};
+            for (size_t i=0;i<active_.size();++i) fds[i+2]={active_[i].point->fd(),POLLIN,0};
             const auto deadline=std::min(next_,expires_);
-            const int rc=poll(fds,3,now>=deadline?0:int((deadline-now+999999)/1000000));
+            const int rc=poll(fds,active_.size()+2,now>=deadline?0:int((deadline-now+999999)/1000000));
             if (rc<0 && errno==EINTR) continue;
             if (rc<0) throw Error("io","采集点通道错误");
             const short closed=POLLHUP|POLLERR|POLLNVAL;
             if (stopping || (fds[1].revents&closed) || (fds[0].revents&closed)) return;
-            if ((fds[0].revents&POLLIN) && !receive()) return;
-            if (point_ && (fds[2].revents || monotonicNs()>=next_)) {
-                point_->drain(out_,false);
-                if (fds[2].revents&closed) threadGone();
-                if (point_->throttled()) {
-                    point_->drain(out_,true);
-                    point_.reset();
-                    throw Error("overload","内核对采集点限流，已卸载断点。请降低命中频率。");
+            if (fds[0].revents&POLLIN) {
+                if (!receive()) return;
+                // A command can reconfigure the vector, even reusing old fds.
+                continue;
+            }
+            const bool sweep=monotonicNs()>=next_;
+            if (!active_.empty()) {
+                if (sweep) next_=monotonicNs()+flushNs;
+                for (size_t i=0;i<active_.size();++i) {
+                    auto &a=active_[i];
+                    const auto revents=fds[i+2].revents;
+                    if (!sweep && !revents) continue;
+                    try {
+                        a.point->drain(out_,false);
+                        if (revents&closed) threadGone();
+                        if (a.point->throttled()) {
+                            if (a.tag.empty()) a.point->drain(out_,true);
+                            throw Error(a.tag.empty()?"overload":"throttle",
+                                        "内核对采集点限流，已卸载断点。请降低命中频率。");
+                        }
+                    } catch (const Error &e) {failed(a,e);}
                 }
-                next_=monotonicNs()+flushNs;
-            } else if (!point_ && monotonicNs()>=next_) {
+                prune();
+            } else if (sweep) {
                 target_.check();
                 out_.send("{\"type\":\"idle\"}");
                 next_=monotonicNs()+idleNs;

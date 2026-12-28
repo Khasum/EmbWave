@@ -1,5 +1,8 @@
 #include "point_panel.h"
-#include "point_history.h"
+#include "point_group.h"
+#include <QTreeWidget>
+#include <QSignalBlocker>
+#include <QSet>
 #include "point_watch.h"
 #include "source_view.h"
 
@@ -82,15 +85,17 @@ struct Channel {
 // Bound visible history without confusing view eviction with acquisition loss.
 class EventTable final : public QAbstractTableModel {
     std::deque<PointEvent> rows;
+    QString tag;
     QStringList fields;
     quint64 origin=0;
     int tid=0;
 public:
     using QAbstractTableModel::QAbstractTableModel;
-    void show(const PointHistory &log,int thread,const QStringList &names) {
-        if (fields==names && tid==thread && origin==log.origin() && rows.size()==log.events().size()
+    void show(const QString &point,const PointHistory &log,int thread,const QStringList &names) {
+        if (tag==point && fields==names && tid==thread && origin==log.origin() && rows.size()==log.events().size()
                 && (rows.empty() || rows.back().ordinal==log.received())) return;
         beginResetModel();
+        tag=point;
         rows=log.events();
         fields=names;
         origin=log.origin();
@@ -198,7 +203,7 @@ public:
 } // namespace
 
 struct PointPanel::Impl : QObject {
-    enum Phase { Closed, Loading, LoadingLocals, Ready, Arming, Active, Disarming };
+    enum Phase { Closed, Loading, LoadingLocals, Ready, Measuring, Validating, Arming, Active, Disarming };
     Phase phase=Closed;
     PointPanel *host;
     SourceView *source;
@@ -220,7 +225,7 @@ struct PointPanel::Impl : QObject {
     QStackedWidget *charts=new QStackedWidget;
     QList<PointField> capture;
     QStringList fieldNames;
-    bool catalogReady=false;
+
     quint64 markers[2]={};
     int current=0;
     qint64 endUs=0;
@@ -238,14 +243,21 @@ struct PointPanel::Impl : QObject {
     QTableView *table=id(new QTableView,"pointTable");
     EventTable *model=new EventTable(table);
     IntervalPlot *plot=id(new IntervalPlot,"pointPlot");
-    std::optional<SourcePoint> point;
-    QString build,identity,threadName;
-    int tid=0,period=1;
-    quint64 pc=0;
-    PointHistory history;
-    std::optional<PointHistory> frozen;
+    PointGroup group;
+    PointTrack empty;
+    QString selected,build,identity;
+    QStringList pendingQueries;
+    bool autoStart=false;
+    bool binding=false;
+    bool queuedStop=false;
     QTimer timer;
-    QElapsedTimer deadline,sinceRows;
+    QElapsedTimer deadline;
+    QTreeWidget *list=id(new QTreeWidget,"pointList");
+    QLabel *budget=text({},"pointBudget");
+    QLabel *mark=text("◆ A","live");
+    QPushButton *duplicate=id(new QPushButton("复制到线程"),"pointDuplicate");
+    QPushButton *probe=id(new QPushButton("检测槽位"),"pointProbe");
+    QPushButton *stopOne=id(new QPushButton("卸载本点"),"pointStopOne");
     std::shared_ptr<Channel> channel;
     QThread *worker=nullptr;
     bool dirty=false;
@@ -256,12 +268,15 @@ struct PointPanel::Impl : QObject {
         box->setContentsMargins(9,6,9,5);
         box->setSpacing(3);
         auto *header=new QHBoxLayout;
-        auto *mark=text("◆ A","live");
+
+        mark->setMinimumWidth(36);
         header->addWidget(mark);
         title->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
         title->setStyleSheet("font-size:15px;font-weight:600;");
         header->addWidget(title,1);
+        header->addWidget(duplicate);
         header->addWidget(remove);
+        duplicate->setToolTip("复制该指令、变量和抽样规则，另选一个线程。也可点击其他源码行添加新点。");
         box->addLayout(header);
         auto *line=new QHBoxLayout;
         for (auto *label:{address,operation}) {
@@ -289,7 +304,10 @@ struct PointPanel::Impl : QObject {
         trow->addLayout(opts);
         box->addWidget(watch,1);
         auto *actions=new QHBoxLayout;
+        actions->addWidget(probe);
         actions->addWidget(arm,1);
+        actions->addWidget(stopOne);
+        probe->setToolTip("对勾选的每个线程临时申请未启用的执行断点，立即释放。开始时会再次检查。");
         arm->setStyleSheet("QPushButton:enabled { color:palette(link);border-color:palette(link);font-weight:600; }");
         actions->addWidget(stop,1);
         box->addLayout(actions);
@@ -303,9 +321,25 @@ struct PointPanel::Impl : QObject {
 
         auto *events=new QVBoxLayout(output);
         events->setContentsMargins(4,3,4,4);
+        list->setColumnCount(9);
+        list->setHeaderLabels({"启用","采集位置","线程 / TID","每 N 次","变量","状态","命中","实收","缺失"});
+        list->setRootIsDecorated(false);
+        list->setAlternatingRowColors(true);
+        list->setUniformRowHeights(true);
+        list->setSelectionMode(QAbstractItemView::SingleSelection);
+        list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list->header()->setStretchLastSection(false);
+        for(int col:{1,2,4}) list->header()->setSectionResizeMode(col,QHeaderView::Stretch);
+        for(int col:{0,3,5,6,7,8}) list->setColumnWidth(col,col==0?69:col==3?61:col==5?114:91);
+        list->setStyleSheet("QTreeView::item{min-height:21px;}");
+        list->setToolTip("勾选下次要启用的点。点击一行查看对应源码、变量和记录。运行中本表持续计数。");
+        events->addWidget(list);
         auto *bar=new QHBoxLayout;
         outputTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-        bar->addWidget(outputTitle,1);
+        bar->addWidget(outputTitle,3);
+        budget->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        budget->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+        bar->addWidget(budget,2);
         view->addItems({"事件间隔","快照示波器"});
         bar->addWidget(view);
         stacked->setChecked(true);
@@ -366,11 +400,39 @@ struct PointPanel::Impl : QObject {
                "color:palette(placeholder-text);padding:4px 13px;border-bottom:2px solid palette(mid);}"
                "QTabBar::tab:selected{color:palette(link);border-bottom:2px solid palette(link);}");
         }
-        connect(threads,&QComboBox::currentIndexChanged,this,[this]{controls();});
+        connect(threads,&QComboBox::currentIndexChanged,this,[this]{
+            if (!binding && phase==Ready) {
+                auto &t=currentTrack();
+                t.tid=threads->currentData().toInt();
+                t.start=threads->currentData(Qt::UserRole+1).toString();
+                t.thread=t.tid?threads->currentText():QString();
+                group.budget.clear();
+                edited();
+            }
+        });
+        connect(every,&QSpinBox::valueChanged,this,[this](int n){
+            if (!binding && phase==Ready) {currentTrack().every=n;edited();}
+        });
+        connect(watch->findChild<QTreeWidget*>("pointLocals"),&QTreeWidget::itemChanged,this,[this]{
+            if (!binding && phase==Ready) {currentTrack().chosen=watch->selection();edited();}
+        });
+        connect(list,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item,int col){
+            if (col!=0 || phase!=Ready) return;
+            if (auto *t=group.find(item->data(0,Qt::UserRole).toString())) {
+                t->enabled=item->checkState(0)==Qt::Checked;
+                edited();
+            }
+        });
+        connect(list,&QTreeWidget::currentItemChanged,this,[this](QTreeWidgetItem *item){
+            if (item) focus(item->data(0,Qt::UserRole).toString(),true);
+        });
+        connect(duplicate,&QPushButton::clicked,this,[this]{copyPoint();});
+        connect(probe,&QPushButton::clicked,this,[this]{measure(false);});
+        connect(stopOne,&QPushButton::clicked,this,[this]{disarmOne();});
         connect(refresh,&QPushButton::clicked,this,[this]{loadThreads();});
         connect(arm,&QPushButton::clicked,this,[this]{confirm();});
         connect(stop,&QPushButton::clicked,this,[this]{disarm();});
-        connect(remove,&QPushButton::clicked,this,[this]{reset();});
+        connect(remove,&QPushButton::clicked,this,[this]{removePoint();});
         connect(span,&QComboBox::currentIndexChanged,this,[this]{draw();});
         connect(view,&QComboBox::currentIndexChanged,this,[this](int i){
             charts->setCurrentIndex(i);
@@ -387,9 +449,10 @@ struct PointPanel::Impl : QObject {
         scope->zoom=[this](int n){span->setCurrentIndex(std::clamp(span->currentIndex()+n,0,span->count()-1));};
         scope->selectTime=[this](qint64 t,int i){selectTime(t,i);};
         connect(pause,&QPushButton::toggled,this,[this](bool hold){
-            if (hold) frozen=history;
+            auto &t=currentTrack();
+            if (hold) t.frozen=t.history;
             else {
-                frozen.reset();
+                t.frozen.reset();
                 clearMarkers();
             }
             pause->setText(hold?"继续显示":"暂停显示");
@@ -401,7 +464,8 @@ struct PointPanel::Impl : QObject {
         source->pointRequested=[this](const SourcePoint &p){select(p);};
         reset();
     }
-    bool busy() const {return phase==Arming || phase==Active || phase==Disarming;}
+    bool busy() const {return phase==Arming || phase==Active || phase==Disarming ||
+        phase==Validating || (phase==Measuring && autoStart);}
     ~Impl() override {retire();}
 
     void retire() {
@@ -413,27 +477,130 @@ struct PointPanel::Impl : QObject {
         }
         channel.reset();
     }
-    void status(Phase next,const QString &message) {
+    PointTrack &currentTrack() {
+        auto *t=group.find(selected);
+        return t?*t:empty;
+    }
+    const PointTrack &currentTrack() const {
+        auto it=group.tracks.find(selected);
+        return it==group.tracks.end()?empty:it->second;
+    }
+    bool navigating() const {
+        return phase==Ready || phase==Active || phase==Closed;
+    }
+    void syncMarks() {
+        QList<SourceMark> marks;
+        for (const auto &[key,t]:group.tracks) marks.append({t.source,key,t.running});
+        source->setPoints(marks,selected,busy());
+    }
+    void message(const QString &s) {
+        state->setText(s);
+        state->setToolTip(s);
+    }
+    void status(Phase next,const QString &s) {
         phase=next;
         deadline.start();
-        state->setText(message);
-        state->setToolTip(message);
-        source->setPoint(point,busy());
+        message(s);
+        syncMarks();
         controls();
         if (host->stateChanged) host->stateChanged();
     }
+    void updateList() {
+        const QSignalBlocker guard(list);
+        const auto count=int(group.tracks.size());
+        if (list->topLevelItemCount()!=count) {
+            list->clear();
+            for (int i=0;i<count;++i) new QTreeWidgetItem(list);
+            list->setFixedHeight(30+std::min(4,count)*24);
+        }
+        list->setVisible(count>1 || (count==1 && !group.tracks.begin()->second.enabled));
+        int i=0;
+        for (const auto &[key,t]:group.tracks) {
+            auto *item=list->topLevelItem(i++);
+            item->setData(0,Qt::UserRole,key);
+            item->setFlags(item->flags().setFlag(Qt::ItemIsUserCheckable,phase==Ready));
+            item->setCheckState(0,t.enabled?Qt::Checked:Qt::Unchecked);
+            item->setText(0,key);
+            item->setText(1,location(t.source));
+            item->setToolTip(1,Qt::convertFromPlainText(t.source.path+"\n"+hex(t.source.pc)+"   "+t.source.instruction));
+            item->setText(2,t.tid?t.thread:"选择线程");
+            item->setText(3,QString::number(t.every));
+            QStringList names;
+            for (const auto &f:t.chosen) names.append(f.name);
+            item->setText(4,names.isEmpty()?"仅事件":names.join(", "));
+            item->setToolTip(4,Qt::convertFromPlainText(item->text(4)));
+            const bool error=t.enabled && !t.error.isEmpty();
+            item->setText(5,error?"中断":t.stopping?"正在卸载":t.running?"● 采集中":
+                !t.enabled?"未启用":t.history.finished()?"已卸载":!t.tid?"未选线程":"待采集");
+            item->setForeground(5,error?QBrush(QColor("#e98047")):t.running?
+                QBrush(list->palette().link()):QBrush());
+            item->setToolTip(5,Qt::convertFromPlainText(error?t.error:
+                (t.recordedTid?QString("上次记录 %1，每 %2 次采集").arg(t.recordedThread).arg(t.recordedEvery):item->text(5))));
+            item->setText(6,QString::number(t.history.hits()));
+            item->setText(7,QString::number(t.history.received()));
+            item->setText(8,QString::number(t.history.missing()));
+            for(int j:{3,6,7,8}) item->setTextAlignment(j,Qt::AlignCenter);
+            if (key==selected && list->currentItem()!=item) list->setCurrentItem(item);
+        }
+        const auto &t=currentTrack();
+        QStringList details;
+        QString line;
+        const auto required=group.demand();
+        for(auto it=required.cbegin();it!=required.cend();++it) {
+            const int tid=it.key();
+            const auto available=group.budget.constFind(tid);
+            const auto cap=available==group.budget.cend()?QString("?"):
+                (available->capped?QString("≥"):QString())+QString::number(available->available);
+            int used=0;
+            for(const auto &[key,v]:group.tracks) if (v.running && v.tid==tid) ++used;
+            const auto info=QString("TID %1   %2 %3 / %4").arg(tid).arg(group.running()?"已挂":"需要")
+                .arg(group.running()?used:it.value()).arg(cap);
+            details.append(info);
+            if (tid==t.tid) line=info;
+        }
+        budget->setText(line.isEmpty()?"":QString("执行槽位   ·   ")+line);
+        budget->setToolTip("分母为最近检测时该线程可分配的执行断点数，其他调试器可能随后占用。\n"+details.join('\n'));
+        budget->setProperty("available",group.budget.contains(t.tid)?group.budget.value(t.tid).available:-1);
+        budget->setProperty("required",required.value(t.tid));
+        budget->setProperty("running",group.running());
+    }
     void controls() {
         const bool connected=phase==Ready;
+        const auto &t=currentTrack();
+        const bool multi=group.tracks.size()>1;
+        const bool valid=connected && group.validate(false).isEmpty();
         watch->setEditable(connected);
         threads->setEnabled(connected);
-        refresh->setEnabled(point && !build.isEmpty() && (connected || phase==Closed));
-        arm->setEnabled(connected && threads->currentIndex()>=0);
-        stop->setEnabled(phase==Active || phase==Arming);
-        every->setEnabled(!busy());
-        remove->setEnabled(point && !busy());
-        pause->setEnabled(frozen || (busy() && history.received()));
-        right->setTabText(1,busy()?"● 采集点 A":point?"采集点 A":"采集点");
-        bottom->setTabText(1,busy()?"● 单点事件":"单点事件");
+        refresh->setEnabled(!selected.isEmpty() && !build.isEmpty() && (connected || phase==Closed));
+        arm->setEnabled(valid);
+        arm->setText(multi?"启动所选":"开始采集");
+        probe->setEnabled(valid);
+        duplicate->setEnabled(connected && !group.nextTag().isEmpty());
+        stop->setEnabled(phase==Active || phase==Arming || phase==Validating || (phase==Measuring && autoStart));
+        stop->setText(multi?"全部卸载":"卸载断点");
+        stopOne->setVisible(multi);
+        stopOne->setEnabled(phase==Active && t.running && !t.stopping);
+        every->setEnabled(connected);
+        list->setEnabled(navigating());
+        remove->setEnabled(!selected.isEmpty() && !busy() && phase!=Measuring);
+        pause->setEnabled(t.frozen.has_value() || (t.running && t.history.received()));
+        const auto n=group.tracks.size();
+        right->setTabText(1,(busy()?QString("● "):QString())+
+            (n?QString("采集点 %1").arg(selected):QString("采集点")));
+        bottom->setTabText(1,multi?QString("多点事件   %1 / %2").arg(group.running()).arg(n):
+            busy()?"● 单点事件":"单点事件");
+        updateList();
+    }
+    void edited() {
+        const auto issue=group.validate(false);
+        message(issue.isEmpty()?QString("已选 %1 个点   ·   %2 个线程，可检测槽位或开始采集。")
+            .arg(enabledCount()).arg(group.demand().size()):issue);
+        controls();
+    }
+    int enabledCount() const {
+        int count=0;
+        for (const auto &[key,t]:group.tracks) if (t.enabled) ++count;
+        return count;
     }
     void clearMarkers() {
         markers[0]=markers[1]=0;
@@ -442,11 +609,29 @@ struct PointPanel::Impl : QObject {
         table->clearSelection();
         table->scrollToTop();
     }
-    void clearData(QList<PointField> fields={}) {
-        frozen.reset();
+    void bindView() {
+        auto &t=currentTrack();
+        binding=true;
+        const QSignalBlocker b1(pause),b2(view);
+        mark->setText(selected.isEmpty()?"◆":"◆ "+selected);
+        title->setText(selected.isEmpty()?"尚未设置采集点":location(t.source));
+        title->setToolTip(Qt::convertFromPlainText(t.source.path));
+        address->setText(selected.isEmpty()?QString("Perf  ·  硬件执行断点"):
+            QString("%1 %2    文件偏移 %3").arg(t.pc?"运行 PC":"链接",hex(t.pc?t.pc:t.source.pc),hex(t.source.offset)));
+        address->setToolTip(address->text());
+        operation->setText(t.source.instruction);
+        operation->setToolTip(t.source.instruction);
+        watch->setVisible(!selected.isEmpty());
+        watch->setFields(t.fields,t.note);
+        watch->restoreSelection(t.chosen);
+        threads->setCurrentIndex(t.tid?threads->findData(t.tid):-1);
+        every->setValue(t.every);
         clearMarkers();
         drawnLast=0;
-        capture=std::move(fields);
+        markers[0]=t.markers[0];markers[1]=t.markers[1];
+        current=t.cursor;
+        endUs=t.viewEnd;
+        capture=t.capture;
         fieldNames.clear();
         QStringList key;
         for (const auto &f:std::as_const(capture)) {
@@ -457,72 +642,104 @@ struct PointPanel::Impl : QObject {
         }
         legend->setText(key.join("&nbsp;&nbsp;&nbsp;"));
         legend->setToolTip(Qt::convertFromPlainText(fieldNames.join("  ·  ")));
-        history=PointHistory(period,int(capture.size()));
-        watch->clearValues();
         scope->setData({},span->currentData().toInt());
         view->setVisible(!capture.isEmpty());
         view->setCurrentIndex(capture.isEmpty()?0:1);
+        charts->setCurrentIndex(view->currentIndex());
         stacked->setVisible(!capture.isEmpty());
-        sinceRows.invalidate();
-        pause->setChecked(false);
-        pc=0;
+        pause->setChecked(t.frozen.has_value());
+        pause->setText(t.frozen?"继续显示":"暂停显示");
+        binding=false;
+        controls();
         draw();
+        if (eventAt(markers[current]))
+            table->selectRow(int(displayed().events().back().ordinal-markers[current]));
+    }
+    void focus(const QString &key,bool navigate) {
+        if (!group.find(key)) return;
+        if (key!=selected) {
+            selected=key;
+            bindView();
+        }
+        syncMarks();
+        auto &t=currentTrack();
+        if (navigate) source->revealPoint(t.source);
+        if (!t.error.isEmpty()) message(t.error);
+        else if (phase==Ready) edited();
     }
     void reset() {
         retire();
-        point.reset();
-        watch->hide();
-        watch->setFields({});
-        catalogReady=false;
-        threads->clear();
-        tid=0;period=1;threadName.clear();
-        every->setValue(1);
-        clearData();
-        title->setText("尚未设置采集点");
-        title->setToolTip({});
-        address->setText("Perf  ·  硬件执行断点");
-        operation->clear();
-        status(Closed,"在源码中选择可执行行，点击「设采集点」。有多个候选时请先指定一条指令。");
+        group={};
+        selected.clear();
+        pendingQueries.clear();
+        {const QSignalBlocker guard(threads);threads->clear();}
+        status(Closed,"点源码行的菱形添加采集点。相同指令可用「复制到线程」。");
+        bindView();
+    }
+    void removePoint() {
+        if (busy() || selected.isEmpty()) return;
+        if (group.tracks.size()==1) return reset();
+        group.tracks.erase(selected);
+        selected=group.tracks.begin()->first;
+        group.budget.clear();
+        syncMarks();
+        bindView();
+        source->revealPoint(currentTrack().source);
+        if (phase!=Ready && !build.isEmpty()) loadThreads();
+        else if (phase==Ready) edited();
+    }
+    void copyPoint() {
+        const auto key=group.nextTag();
+        if (phase!=Ready || key.isEmpty()) return;
+        const auto &from=currentTrack();
+        auto &t=group.tracks[key];
+        t.source=from.source;
+        t.fields=from.fields;
+        t.chosen=from.chosen;
+        t.note=from.note;
+        t.catalogued=from.catalogued;
+        t.every=from.every;
+        focus(key,true);
+        message("请选择执行同一条指令的另一个线程。");
     }
     void select(const SourcePoint &p) {
-        if (busy()) return;
+        if (busy() || phase==Measuring) return;
         for (auto *tab:{right,bottom}) {
             tab->setCurrentIndex(1);
             if (auto *dock=qobject_cast<QDockWidget*>(tab->parentWidget())) {
                 dock->show();dock->raise();
             }
         }
-        // Reopening an existing point is navigation, including after a disconnect.
-        if (point && build.isEmpty()) return;
-        if (point==p) {
-            source->setPoint(point,false);
+        if (!group.tracks.empty() && build.isEmpty()) return;
+        for (const auto &[key,t]:group.tracks) if (t.source==p) {
+            focus(currentTrack().source==p?selected:key,false);
             if (phase==Closed) loadThreads();
             return;
         }
-        threads->clear();
-        point=p;
-        catalogReady=false; // LIST can reuse the channel, never the previous instruction's locations.
-        watch->show();
-        watch->setFields({},"正在解析指令位置…");
-        tid=0;threadName.clear();
-        clearData();
-        title->setText(location(p));
-        title->setToolTip(p.path);
-        address->setText(QString("链接 %1     文件偏移 %2").arg(hex(p.pc),hex(p.offset)));
-        operation->setText(p.instruction);
-        operation->setToolTip(p.instruction);
+        const auto key=group.nextTag();
+        if (key.isEmpty()) {
+            syncMarks();
+            return message("最多配置 16 个采集点，请先移除一个点。");
+        }
+        auto &t=group.tracks[key];
+        t.source=p;
+        t.note="正在解析指令位置…";
+        selected=key;
+        syncMarks();
+        bindView();
         loadThreads();
     }
     void loadThreads() {
-        if (!point || busy()) return;
-        if (build.isEmpty()) return status(Closed,"无可验证的 Build ID，请重新连接具有构建标识的目标。");
+        if (selected.isEmpty() || busy()) return;
+        if (build.isEmpty()) return status(Closed,"请重新连接目标进程。");
+        group.budget.clear();
         if (phase==Ready && channel) {
             status(Loading,"正在刷新线程…");
             channel->send("LIST");
             return;
         }
         retire();
-        catalogReady=false;
+        for (auto &[key,t]:group.tracks) t.catalogued=false;
         SshConfig cfg;
         if (!host->configure || !host->configure(cfg))
             return status(Closed,"无法确认目标身份，请重新连接进程。");
@@ -531,143 +748,256 @@ struct PointPanel::Impl : QObject {
         worker=QThread::create([c=channel,cfg=std::move(cfg)]() mutable {c->run(std::move(cfg));});
         worker->start();
     }
+    QString invalidSource() const {
+        for (const auto &[tag,t]:group.tracks) if (t.enabled && !source->canArm(t.source))
+            return QString("采集点 %1 的源码映射已失效，请重新选择该指令。").arg(tag);
+        return {};
+    }
     void confirm() {
-        if (phase!=Ready || !point || threads->currentIndex()<0 || !channel) return;
-        if (!source->canArm(*point)) {
-            state->setText("采集点已失效，请重新选择源码行。");
-            return;
-        }
-        const auto id=threads->currentData().toInt();
-        const auto stamp=threads->currentData(Qt::UserRole+1).toString();
-        const auto name=threads->currentText();
-        const int n=every->value();
-        const auto selected=point;
+        if (phase!=Ready || !channel || !group.validate(false).isEmpty()) return;
+        if (const auto why=invalidSource();!why.isEmpty()) return message(why);
         const auto expected=channel;
-        const auto fields=watch->selection();
-        QStringList names;
-        QByteArrayList ids;
-        for (const auto &f:fields) {
-            names.append(f.name);
-            ids.append(QByteArray::number(f.id));
+        const auto plan=group.command(build);
+        QStringList details;
+        for (const auto &[key,t]:group.tracks) if (t.enabled) {
+            QStringList names;
+            for (const auto &f:t.chosen) names.append(f.name);
+            details.append(QString("%1   %2   %3   %4\n%5   ·   每 %6 次   ·   %7%8")
+                .arg(key,location(t.source),hex(t.source.pc),t.source.instruction,t.thread)
+                .arg(t.every).arg(names.isEmpty()?"仅事件":names.join("、"),
+                     t.source.verified?"":"   ·   源码版本未验证"));
         }
-        const auto detail=fields.isEmpty()?QString("仅记录设备时间、线程、CPU 和指令地址。"):
-            QString("同步快照 %1 项：%2\n由设备在同次命中的寄存器及必要的有限栈副本中取值。只传回所选值。")
-                .arg(fields.size()).arg(names.join("、"));
         QMessageBox dialog(QMessageBox::Question,"启用硬件执行断点",{},
                            QMessageBox::Yes|QMessageBox::Cancel,settings);
         dialog.setObjectName("pointConfirm");
         dialog.setTextFormat(Qt::PlainText);
         dialog.setDefaultButton(QMessageBox::Cancel);
-        dialog.setText(QString("%1\n%2\n%3   ·   %4\n%5\n\n每 %6 次命中记录 1 次，在指令执行前触发。"
-            "\n占用该线程 1 个执行断点。每次命中都有额外开销，可能影响实时性。"
-            "\n%7\n重新开始会清空上次事件。%8")
-            .arg(identity,name,location(*point),hex(point->pc),point->instruction,QString::number(n),detail,
-                point->verified?QString():QString("\n\n源码与构建版本未经验证，请确认对应关系。")));
-        if (dialog.exec()!=QMessageBox::Yes || phase!=Ready || channel!=expected || point!=selected) return;
-        if (!source->canArm(*point)) {
-            state->setText("源码已变化，请重新选择采集点。");
+        QString line=QString("%1\n%2 个采集点   ·   %3 个线程\n").arg(identity).arg(details.size()).arg(group.demand().size());
+        if (details.size()<=4) line+="\n"+details.join("\n\n");
+        else {
+            line+="\n请展开详细信息核对每个位置、线程和字段。";
+            dialog.setDetailedText(details.join("\n\n"));
+        }
+        dialog.setText(line+"\n\n先检测每个线程的执行槽位，再依次启用整组。每点占用所属线程 1 个槽位。"
+                       "\n在指令执行前触发，每次命中均有额外开销。只传回事件和勾选的变量值。"
+                       "\n成功启动会清空所选点的旧记录，挂载失败会释放本组断点。");
+        if (dialog.exec()!=QMessageBox::Yes || phase!=Ready || channel!=expected || plan!=group.command(build)) return;
+        measure(true);
+    }
+    void measure(bool start) {
+        if (phase!=Ready || !channel || !group.validate(false).isEmpty()) return;
+        queuedStop=false;
+        autoStart=start;
+        group.budget.clear();
+        pendingQueries.clear();
+        QSet<int> tids;
+        for (const auto &[tag,t]:group.tracks) if (t.enabled && !tids.contains(t.tid)) {
+            tids.insert(t.tid);
+            pendingQueries.append(tag);
+        }
+        status(Measuring,"正在分线程检测可用执行槽位…");
+        queryNext();
+    }
+    void queryNext() {
+        deadline.restart();
+        if (!pendingQueries.isEmpty()) {
+            const auto &t=group.tracks.at(pendingQueries.front());
+            if (phase==Measuring)
+                channel->send("SLOTS "+build.toLatin1()+' '+QByteArray::number(t.tid)+' '+
+                              t.start.toLatin1()+' '+QByteArray::number(t.source.offset));
+            else channel->send("LOCALS "+build.toLatin1()+' '+QByteArray::number(t.source.offset));
             return;
         }
-        tid=id;period=n;threadName=name;
-        clearData(fields);
-        status(Arming,"正在挂载断点…");
-        channel->send("ARM "+build.toLatin1()+' '+QByteArray::number(tid)+' '+stamp.toLatin1()+' '+
-                      QByteArray::number(point->offset)+' '+QByteArray::number(period)+
-                      (ids.isEmpty()?QByteArray{}:' '+ids.join(',')));
+        if (phase==LoadingLocals) {
+            status(Ready,threads->count()?"请选择线程和变量。点击另一源码行可添加新点。":"未发现可用线程。");
+            bindView();
+            return;
+        }
+        if (phase==Measuring) {
+            const auto why=group.validate(true);
+            if (!why.isEmpty()) return status(Ready,why);
+            if (!autoStart) {
+                QStringList parts;
+                const auto need=group.demand();
+                for(auto i=need.cbegin();i!=need.cend();++i) {
+                    const auto cap=group.budget.value(i.key());
+                    parts.append(QString("TID %1   %2 / %3%4").arg(i.key()).arg(i.value())
+                        .arg(cap.capped?"≥":"").arg(cap.available));
+                }
+                return status(Ready,"槽位需求 / 可用   ·   "+parts.join("     "));
+            }
+            QSet<quint64> seen;
+            for (const auto &[tag,t]:group.tracks)
+                if (t.enabled && !t.chosen.isEmpty() && !seen.contains(t.source.offset)) {
+                    seen.insert(t.source.offset);
+                    pendingQueries.append(tag);
+                }
+            status(Validating,"正在核对各指令的变量位置…");
+            return queryNext();
+        }
+        if (const auto why=invalidSource();!why.isEmpty()) return status(Ready,why);
+        status(Arming,"正在挂载整组断点…");
+        channel->send(group.command(build));
+    }
+    void disarmOne() {
+        auto &t=currentTrack();
+        if (phase!=Active || !t.running || t.stopping || !channel) return;
+        channel->send("DISARM "+selected.toLatin1());
+        t.stopping=true;
+        t.stopRequest.start();
+        message("正在卸载采集点 "+selected);
+        controls();
     }
     void disarm() {
-        if ((phase!=Active && phase!=Arming) || !channel) return;
-        status(Disarming,"正在卸载并核对最终计数…");
+        if (!busy() || !channel || phase==Disarming) return;
+        if (phase==Validating || phase==Measuring) {
+            queuedStop=true;
+            message("正在取消启动…");
+            return;
+        }
+        if (phase==Arming) {queuedStop=true;return;}
+        status(Disarming,"正在卸载并核对各点最终计数…");
         channel->send("DISARM");
     }
     void failed(QString reason) {
         const bool pending=busy();
         retire();
+        group.interrupt(reason);
+        pendingQueries.clear();
+        group.budget.clear();
         status(Closed,reason.left(200)+(pending?"  ·  采集中断，未收到完整终态":""));
         draw();
+    }
+    void receiveThreads(const QJsonObject &obj) {
+        if (obj["buildId"].toString()!=build || !obj["threads"].isArray())
+            return failed("运行映像不匹配，请重新选择进程。");
+        const QSignalBlocker guard(threads);
+        threads->clear();
+        const auto entries=obj["threads"].toArray();
+        if (entries.size()>8192) return failed("线程目录过大");
+        QSet<int> known;
+        for (const auto &item:entries) {
+            const auto t=item.toObject();
+            const int id=t["tid"].toInt();
+            const auto ticks=t["start"].toString();
+            if (id<=0 || known.contains(id) || !ticks.toULongLong() || QString::number(ticks.toULongLong())!=ticks)
+                return failed("线程身份无效");
+            known.insert(id);
+            const auto name=t["name"].toString().simplified().left(64);
+            threads->addItem(QString("%1   ·   TID %2").arg(name).arg(id),id);
+            threads->setItemData(threads->count()-1,ticks,Qt::UserRole+1);
+        }
+        pendingQueries.clear();
+        for (auto &[key,t]:group.tracks) {
+            int index=threads->findData(t.tid);
+            if (index>=0 && threads->itemData(index,Qt::UserRole+1).toString()!=t.start) index=-1;
+            if (!t.tid && !t.catalogued && entries.size()==1) index=0;
+            if (index<0) {
+                t.tid=0;t.start.clear();t.thread.clear();
+            } else {
+                t.tid=threads->itemData(index).toInt();
+                t.thread=threads->itemText(index);
+                t.start=threads->itemData(index,Qt::UserRole+1).toString();
+            }
+            if (!t.catalogued) pendingQueries.append(key);
+        }
+        status(LoadingLocals,"正在解析所选指令的局部变量…");
+        queryNext();
+    }
+    void receiveCatalog(const QJsonObject &obj) {
+        if (pendingQueries.isEmpty()) return failed("意外的变量目录");
+        auto &t=group.tracks.at(pendingQueries.takeFirst());
+        if (obj["buildId"].toString()!=build || obj["offset"].toString()!=QString::number(t.source.offset))
+            return failed("变量目录与所选指令不匹配，请重新选择采集点。");
+        QString note;
+        QList<PointField> fields;
+        if (!parsePointFields(obj,fields,note)) return failed("局部变量目录无效，已关闭采集点通道。");
+        if (phase==Validating) {
+            for(const auto &[tag,v]:group.tracks)
+                if (v.enabled && v.source.offset==t.source.offset && !v.chosen.isEmpty() && v.fields!=fields) {
+                    group.budget.clear();
+                    for (auto &[k,item]:group.tracks) if (item.source.offset==t.source.offset) {
+                        item.chosen.clear(); item.fields=fields; item.note=note;
+                    }
+                    pendingQueries.clear();
+                    status(Ready,"采集点 "+tag+" 的变量位置已变化，请重新选择字段。");
+                    return bindView();
+                }
+        } else {
+            if (fields!=t.fields) t.chosen.clear();
+            t.fields=fields;t.note=note;t.catalogued=true;
+        }
+        queryNext();
     }
     void accept(const QByteArray &frame) {
         const auto obj=QJsonDocument::fromJson(frame).object();
         const auto type=obj["type"].toString();
         if (type=="idle") return;
         if (type=="error") return failed(obj["message"].toString("设备不支持该采集请求"));
-        if (type=="threads" && phase==Loading) {
-            if (obj["buildId"].toString()!=build || !obj["threads"].isArray())
-                return failed("运行映像不匹配，请重新选择进程。");
-            const auto oldId=threads->currentData().toInt();
-            const auto oldStart=threads->currentData(Qt::UserRole+1).toString();
-            int selected=-1;
-            threads->clear();
-            const auto list=obj["threads"].toArray();
-            if (list.size()>65536) return failed("线程目录过大");
-            for (const auto &item:list) {
-                const auto t=item.toObject();
-                const int id=t["tid"].toInt();
-                const auto ticks=t["start"].toString();
-                if (id<=0 || !ticks.toULongLong() || QString::number(ticks.toULongLong())!=ticks)
-                    return failed("线程身份无效");
-                auto name=t["name"].toString().simplified().left(64);
-                threads->addItem(QString("%1   ·   TID %2").arg(name).arg(id),id);
-                threads->setItemData(threads->count()-1,ticks,Qt::UserRole+1);
-                if (id==oldId && ticks==oldStart) selected=threads->count()-1;
-            }
-            threads->setCurrentIndex(selected>=0?selected:(list.size()==1?0:-1));
-            if (!catalogReady) {
-                status(LoadingLocals,"正在按所选指令解析局部变量位置…");
-                channel->send("LOCALS "+build.toLatin1()+' '+QByteArray::number(point->offset));
-                return;
-            }
-            return ready();
+        if (type=="threads" && phase==Loading) return receiveThreads(obj);
+        if (queuedStop && (phase==Measuring || phase==Validating)) {
+            pendingQueries.clear();
+            return status(Ready,"启动已取消，未挂载断点。");
         }
-        if (type=="locals" && phase==LoadingLocals) {
-            if (!point || obj["buildId"].toString()!=build || obj["offset"].toString()!=QString::number(point->offset))
-                return failed("变量目录与所选指令不匹配，请重新选择采集点。");
-            QString note;
-            QList<PointField> fields;
-            if (!parsePointFields(obj,fields,note)) return failed("局部变量目录无效，已关闭采集点通道。");
-            watch->setFields(fields,note);
-            catalogReady=true;
-            ready();
-            draw();
+        if (type=="rejected" && (phase==Arming || phase==Measuring)) {
+            const QString tag=obj["tag"].toString();
+            group.interrupt({});
+            return status(Ready,(tag.isEmpty()?QString():"采集点 "+tag+"   ·   ")+
+                obj["message"].toString("无法分配执行断点").left(240)+"   ·   本组未启动");
+        }
+        if (type=="slots" && phase==Measuring && !pendingQueries.isEmpty()) {
+            const auto &t=group.tracks.at(pendingQueries.takeFirst());
+            const auto cap=obj["available"].toInt(-1);
+            if (obj["tid"].toInt()!=t.tid || cap<0 || cap>PointGroup::limit || !obj["capped"].isBool())
+                return failed("槽位检测响应无效");
+            group.budget[t.tid]={cap,obj["capped"].toBool()};
+            return queryNext();
+        }
+        if (type=="locals" && (phase==LoadingLocals || phase==Validating)) return receiveCatalog(obj);
+        if (type=="armed" && phase==Arming) {
+            if (!group.acknowledge(obj)) failed("设备挂载的位置、线程或变量顺序与申请不一致");
             return;
         }
-        if (type=="armed" && (phase==Arming || (phase==Disarming && !pc))) {
-            pc=obj["pc"].toString().toULongLong();
-            if(!pc || obj["tid"].toInt()!=tid || obj["every"].toInt()!=period)
-                return failed("挂载结果与选择不匹配");
-            QJsonArray expected;
-            for (const auto &f:std::as_const(capture)) expected.append(f.id);
-            if ((obj.contains("ids") && !obj["ids"].isArray()) || obj["ids"].toArray()!=expected)
-                return failed("挂载的变量与选择不匹配");
-            address->setText(QString("运行 PC %1     文件偏移 %2").arg(hex(pc),hex(point->offset)));
-            if(phase==Arming) status(Active,"已挂载  ·  等待该线程执行到所选指令。");
-            dirty=true;
+        if (type=="started" && phase==Arming) {
+            if (!group.begin(obj["count"].toInt())) return failed("采集点未全部就绪，已停止采集。");
+            const bool switched=!currentTrack().enabled;
+            if (switched)
+                for (const auto &[tag,t]:group.tracks) if (t.running) {selected=tag;break;}
+            status(Active,QString("● 正在采集   ·   %1 个点   ·   %2 个线程").arg(group.running()).arg(group.demand().size()));
+            bindView();
+            if (switched) source->revealPoint(currentTrack().source);
+            if (queuedStop) disarm();
             return;
         }
-        if ((phase==Active || phase==Disarming) && pc && (type=="events" || type=="done")) {
-            const bool final=type=="done";
-            auto before=history.received();
-            if (!history.append(obj,final)) return failed("事件数据或计数无效，已关闭观察通道");
-            if (before!=history.received()) sinceRows.start();
-            if (final) {
-                status(Ready,QString("断点已卸载   ·   命中 %1   ·   实收 %2   ·   缺失 %3")
-                       .arg(history.hits()).arg(history.received()).arg(history.missing()));
-            } else if (phase==Active) {
-                state->setText(history.hits()?QString("●  正在采集   ·   %1   ·   每 %2 次命中记录 1 次")
-                    .arg(threadName).arg(period):QString("已挂载   ·   暂无命中，请检查线程与指令位置。"));
-                state->setToolTip(state->text());
+        if (phase==Active || phase==Disarming) {
+            if (type=="ended" && !group.running()) {
+                int errors=0;
+                quint64 hits=0,received=0,missing=0;
+                for (const auto &[tag,t]:group.tracks) if (t.enabled) {
+                    if (!t.error.isEmpty()) ++errors;
+                    hits+=t.history.hits();
+                    received+=t.history.received();
+                    missing+=t.history.missing();
+                }
+                status(Ready,errors?QString("已结束，%1 个点中断，详情见各点状态。").arg(errors):
+                    QString("断点已卸载   ·   本轮命中 %1   ·   实收 %2   ·   缺失 %3")
+                    .arg(hits).arg(received).arg(missing));
+                return draw();
+            }
+            const auto tag=obj["tag"].toString();
+            if (!group.ingest(obj)) return failed("事件标识、数据或计数无效，已关闭采集通道");
+            if (type=="done" || type=="failed") {
+                const auto &t=group.tracks.at(tag);
+                message("采集点 "+tag+(t.error.isEmpty()?" 已卸载":" 中断   ·   "+t.error));
+                syncMarks();
+                controls();
             }
             dirty=true;
-            controls();
             return;
         }
         failed("未知或乱序的事件响应，请重连目标。");
     }
-    void ready() {
-        status(Ready,!threads->count()?QString("未发现可用线程"):
-            QString("%1 个线程   ·   可勾选变量，留空仅采集事件。").arg(threads->count()));
-    }
-    const PointHistory &displayed() const {return frozen?*frozen:history;}
+    const PointHistory &displayed() const {return currentTrack().displayed();}
     const PointEvent *eventAt(quint64 ordinal) const {
         const auto &rows=displayed().events();
         if (rows.empty() || ordinal<rows.front().ordinal || ordinal>rows.back().ordinal) return nullptr;
@@ -679,9 +1009,9 @@ struct PointPanel::Impl : QObject {
     qint64 timeUs(const PointEvent &e) const {
         return qint64((e.ns-displayed().origin())/1000)+1;
     }
-    void mark(quint64 ordinal,int index) {
+    void selectMarker(quint64 ordinal,int index) {
         if (!eventAt(ordinal)) return;
-        if (!frozen && busy()) pause->setChecked(true);
+        if (!currentTrack().frozen && currentTrack().running) pause->setChecked(true);
         current=index;
         markers[index]=ordinal;
         draw();
@@ -692,7 +1022,7 @@ struct PointPanel::Impl : QObject {
     }
     void selectRow(int row) {
         if (capture.isEmpty() || row<0 || row>=model->rowCount()) return;
-        mark(model->index(row,0).data().toULongLong(),0);
+        selectMarker(model->index(row,0).data().toULongLong(),0);
     }
     void selectTime(qint64 t,int index) {
         const auto &rows=displayed().events();
@@ -700,7 +1030,7 @@ struct PointPanel::Impl : QObject {
         auto nearest=std::lower_bound(rows.cbegin(),rows.cend(),t,
             [this](const auto &e,qint64 wanted){return timeUs(e)<wanted;});
         if (nearest!=rows.cbegin() && t-timeUs(*(nearest-1))<=timeUs(*nearest)-t) --nearest;
-        mark(nearest->ordinal,index);
+        selectMarker(nearest->ordinal,index);
     }
 
     void plotSnapshot() {
@@ -760,7 +1090,10 @@ struct PointPanel::Impl : QObject {
         scope->setData(traces,ms);
     }
     void draw() {
-        const auto &log=frozen?*frozen:history;
+        auto &t=currentTrack();
+        auto &sinceRows=t.sinceRows;
+        const auto &frozen=t.frozen;
+        const auto &log=displayed();
         const auto &rows=log.events();
         double rate=0;
         if (rows.size()>1) {
@@ -772,11 +1105,11 @@ struct PointPanel::Impl : QObject {
             timing->setText(QString("最近 %1 条记录   ·   相邻间隔 / μs\n最短 %2     平均 %3     最长 %4")
                 .arg(rows.size()-a).arg(fixedUs(lo->delta),fixedUs(duration/(rows.size()-a-1)),fixedUs(hi->delta)));
         } else timing->setText("Perf 事件和 Watch 周期采样独立授权。");
-        const QString speed=!frozen && busy() && sinceRows.isValid() && sinceRows.elapsed()>1500?
+        const QString speed=!frozen && t.running && sinceRows.isValid() && sinceRows.elapsed()>1500?
             QString("暂无新事件"):QString("%1 条/s").arg(rate,0,'f',1);
-        outputTitle->setText(point?QString("◆ A    %1    ·    %2    ·    %3    ·    %4")
-            .arg(location(*point),threadName.isEmpty()?"未开始":threadName,
-                 frozen?"显示已暂停":busy()?"实时":log.finished()?"历史":log.received()?"中断 · 历史":"未采集",speed):
+        outputTitle->setText(!selected.isEmpty()?QString("◆ %5    %1    ·    %2    ·    %3    ·    %4")
+            .arg(location(t.source),t.recordedThread.isEmpty()?"未开始":t.recordedThread,
+                 frozen?"显示已暂停":t.running?"实时":log.finished()?"历史":log.received()?"中断 · 历史":"未采集",speed,selected):
             QString("选择源码行并设置采集点以查看事件"));
         outputTitle->setToolTip("显示最近最多 512 条实收记录间的平均速率。横轴为设备时间，表格按接收倒序排列。");
         summary->setText(QString("命中   %1       已过滤   %2       实收   %3       %4   %5       限流   %6       已保留   %7")
@@ -787,7 +1120,7 @@ struct PointPanel::Impl : QObject {
         summary->setProperty("received",log.received());
         summary->setProperty("lost",log.missing());
         const bool resize=model->columnCount()!=5+fieldNames.size();
-        model->show(log,tid,fieldNames);
+        model->show(selected,log,t.recordedTid,fieldNames);
         if (resize) {
             auto *header=table->horizontalHeader();
             header->setStretchLastSection(false);
@@ -805,6 +1138,8 @@ struct PointPanel::Impl : QObject {
         }
         if (view->currentIndex()==0) plot->showEvents(log,span->currentData().toInt());
         plotSnapshot();
+        t.markers[0]=markers[0];t.markers[1]=markers[1];
+        t.cursor=current;t.viewEnd=endUs;
         dirty=false;
     }
     void drain() {
@@ -822,9 +1157,16 @@ struct PointPanel::Impl : QObject {
             if(!channel) return;
         }
         if(!result.isEmpty()) return failed(result);
-        if((phase==Arming || phase==Disarming || phase==Loading || phase==LoadingLocals) && deadline.elapsed()>25000)
+        if(!navigating() && deadline.elapsed()>25000)
             return failed("事件请求超时，已关闭观察通道");
-        if(dirty && !frozen && (output->isVisible() || watch->isVisible() || !busy())) draw();
+        if (phase==Active) for (const auto &[tag,t]:group.tracks)
+            if (t.stopping && t.stopRequest.elapsed()>25000)
+                return failed("未收到采集点 "+tag+" 的卸载回执，已关闭观察通道");
+        if (dirty) {
+            controls();
+            if (currentTrack().frozen) dirty=false;
+            else if (output->isVisible() || watch->isVisible() || !busy()) draw();
+        }
     }
 };
 
@@ -840,6 +1182,6 @@ void PointPanel::setTarget(QString id,QString name) {
 }
 void PointPanel::disconnectTarget() {
     d->build.clear();
-    if (d->channel || d->point) d->failed("原设备连接结束，保留历史。请重新选择进程。");
+    if (d->channel || !d->group.tracks.empty()) d->failed("原设备连接结束，保留历史。请重新选择进程。");
 }
 } // namespace monitor

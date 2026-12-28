@@ -12,6 +12,7 @@
 #include <QFormLayout>
 #include <QFutureWatcher>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
@@ -29,6 +30,7 @@
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QThreadPool>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -91,22 +93,40 @@ public:
     explicit Syntax(QPlainTextEdit *editor) : QSyntaxHighlighter(editor->document()),editor_(editor) {}
 };
 
+struct LineMark {
+    QStringList tags,details;
+    bool selected=false,active=false;
+
+    QString label() const {
+        return tags.size()<=3 ? tags.join("") : tags.front()+"+"+QString::number(tags.size()-1);
+    }
+};
+
 class Editor final : public QPlainTextEdit {
     QWidget *gutter_=new QWidget(this);
     Syntax *syntax_=new Syntax(this);
     QMap<int,QList<quint64>> addresses_;
-    int pointLine_=0;
-    bool armed_=false;
+    QMap<int,LineMark> marks_;
+    int markWidth_=18;
 
     void margin()
     {
-        const auto width=28+fontMetrics().horizontalAdvance(QString::number(blockCount()));
+        const auto width=markWidth_+10+fontMetrics().horizontalAdvance(QString::number(blockCount()));
         setViewportMargins(width,0,0,0);
         gutter_->setGeometry(contentsRect().x(),contentsRect().y(),width,contentsRect().height());
     }
     bool eventFilter(QObject *obj,QEvent *event) override
     {
         if (obj!=gutter_) return QPlainTextEdit::eventFilter(obj,event);
+        if (event->type()==QEvent::ToolTip) {
+            auto *help=static_cast<QHelpEvent*>(event);
+            const auto block=cursorForPosition({0,help->pos().y()}).block();
+            auto found=marks_.constFind(block.blockNumber()+1);
+            if (found==marks_.cend() || help->pos().y()>=blockBoundingGeometry(block).translated(contentOffset()).bottom())
+                return false;
+            QToolTip::showText(help->globalPos(),Qt::convertFromPlainText(found->details.join('\n')),gutter_);
+            return true;
+        }
         if (event->type()==QEvent::MouseButtonPress) {
             auto *mouse=static_cast<QMouseEvent*>(event);
             if (mouse->button()!=Qt::LeftButton) return true;
@@ -116,7 +136,7 @@ class Editor final : public QPlainTextEdit {
             const auto bounds=blockBoundingGeometry(block).translated(contentOffset());
             if (pos.y()>=bounds.top() && pos.y()<bounds.bottom()) {
                 setTextCursor(QTextCursor(block));
-                preview(pos.x()<18 && addresses_.contains(block.blockNumber()+1));
+                preview(pos.x()<markWidth_ && addresses_.contains(block.blockNumber()+1));
             }
             return true;
         }
@@ -132,15 +152,23 @@ class Editor final : public QPlainTextEdit {
             p.setPen(n==line ? palette().text().color() : palette().placeholderText().color());
             p.drawText(0,y,gutter_->width()-7,h,Qt::AlignRight|Qt::AlignVCenter,QString::number(n));
             if (addresses_.contains(n)) {
-                const bool selected=pointLine_==n;
                 const bool dark=palette().window().color().lightness()<128;
-                const auto color=selected ? (armed_ ? QColor(dark?"#36e693":"#007145") : QColor(dark?"#62ccff":"#005fa5"))
-                        : addresses_.value(n).size()>1 ? QColor(dark?"#e4a637":"#ac5700") : palette().link().color();
-                const int center=y+h/2;
-                const int radius=selected ? 6 : 4;
-                p.setPen(color);
-                p.setBrush(selected ? QBrush(color) : Qt::NoBrush);
-                p.drawPolygon(QPolygon{{9,center-radius},{9+radius,center},{9,center+radius},{9-radius,center}});
+                const auto mark=marks_.constFind(n);
+                if (mark!=marks_.cend()) {
+                    const QColor accent=mark->active ? QColor(dark?"#36e693":"#007145") :
+                                                          QColor(dark?"#62ccff":"#005fa5");
+                    const QRect area(1,y+1,markWidth_-2,h-2);
+                    p.setPen(accent);
+                    p.setBrush(mark->selected ? QBrush(accent) : Qt::NoBrush);
+                    p.drawRoundedRect(area.adjusted(0,0,-1,-1),3,3);
+                    if (mark->selected) p.setPen(dark ? QColor("#102233") : QColor(Qt::white));
+                    p.drawText(area,Qt::AlignCenter,mark->label());
+                } else {
+                    const int x=markWidth_/2,center=y+h/2;
+                    p.setPen(addresses_.value(n).size()>1 ? QColor(dark?"#e4a637":"#ac5700") : palette().link().color());
+                    p.setBrush(Qt::NoBrush);
+                    p.drawPolygon(QPolygon{{x,center-4},{x+4,center},{x,center+4},{x-4,center}});
+                }
             }
             y+=h;
             block=block.next();
@@ -165,7 +193,7 @@ public:
         setStyleSheet("QPlainTextEdit {font: 14px 'Consolas', 'Microsoft YaHei UI', monospace;}");
         setTabStopDistance(fontMetrics().horizontalAdvance(' ')*4);
         gutter_->setObjectName("sourceGutter");
-        gutter_->setToolTip("点击菱形设置采集点，橙色菱形需选择指令。点击行号查看汇编。\n蓝色实心为已选，绿色实心为采集中。");
+        gutter_->setToolTip("点击菱形设置采集点，橙色菱形需选择指令。点击行号查看汇编。\n字母对应采集点，绿色表示正在采集，实心表示当前选择。");
         gutter_->setCursor(Qt::PointingHandCursor);
         gutter_->installEventFilter(this);
         connect(this,&QPlainTextEdit::blockCountChanged,this,[this]{margin();});
@@ -187,10 +215,16 @@ public:
         setPlainText(s);
         gutter_->update();
     }
-    void markPoint(int line,bool armed)
+    void setMarks(QMap<int,LineMark> marks)
     {
-        pointLine_=line;
-        armed_=armed;
+        marks_=std::move(marks);
+        int width=18;
+        for (auto i=marks_.cbegin();i!=marks_.cend();++i)
+            width=std::max(width,fontMetrics().horizontalAdvance(i->label())+6);
+        if (width!=markWidth_) {
+            markWidth_=width;
+            margin();
+        }
         gutter_->update();
     }
 };
@@ -325,9 +359,15 @@ struct SourceView::Impl {
     source::Index index;
     Roots roots;
     bool conflict=false,loading=false;
-    std::optional<SourcePoint> point,requested;
-    QByteArray contentDigest,requestedDigest;
-    QString requestedFile;
+    struct Binding {
+        SourcePoint point;
+        QString localFile;
+        QByteArray digest;
+    };
+    QList<SourceMark> marks;
+    QString selected;
+    QList<Binding> bindings;
+    QByteArray contentDigest;
     bool armed=false;
     QFutureWatcher<source::Index> *indexJob=nullptr;
     QFutureWatcher<Text> *textJob=nullptr;
@@ -478,7 +518,7 @@ struct SourceView::Impl {
         connect(&changed,&QFileSystemWatcher::fileChanged,owner,[this](const QString &path){
             if (!localFile.isEmpty() && localFile==path) {
                 conflict=true;
-                if (requested && requested->path==current) requested.reset();
+                forgetFile();
                 badge->setText("文件有变动 · 请刷新");
                 external->setEnabled(false);
                 selectLine();
@@ -505,14 +545,46 @@ struct SourceView::Impl {
             op->text.startsWith('.') || op->text.startsWith("(bad)")) return {};
         return SourcePoint{current,line,pc,*op->fileOffset,op->text,!index.md5.value(current).isEmpty()};
     }
+    const Binding *binding(const SourcePoint &p) const
+    {
+        for (const auto &b:bindings) if (b.point==p) return &b;
+        return nullptr;
+    }
+    void forgetFile()
+    {
+        bindings.removeIf([this](const Binding &b){return b.point.path==current;});
+    }
+    void discardUnused()
+    {
+        bindings.removeIf([this](const Binding &b){
+            return std::none_of(marks.cbegin(),marks.cend(),[&](const SourceMark &m){return m.point==b.point;});
+        });
+    }
     void refreshPoint()
     {
-        const bool marked=point && point->path==current && !conflict && !loading && (armed || requested==point);
-        code->markPoint(marked?point->line:0,armed);
         const auto pos=candidate();
-        const bool here=marked && pos==point;
+        QMap<int,LineMark> lines;
+        QStringList here;
+        bool activeHere=false;
+        if (!conflict && !loading) for (const auto &m:std::as_const(marks)) {
+            const auto &p=m.point;
+            if (p.path!=current || !binding(p)) continue;
+            auto &line=lines[p.line];
+            const bool focus=m.tag==selected;
+            if (focus) line.tags.prepend(m.tag);
+            else line.tags.append(m.tag);
+            line.selected|=focus;
+            line.active|=m.active;
+            line.details.append(QString("采集点 %1   ·   %2   ·   %3   %4")
+                .arg(m.tag,m.active?"正在采集":"未挂载",hexAddress(p.pc),p.instruction));
+            if (p==pos) {
+                here.append(m.tag);
+                activeHere|=m.active;
+            }
+        }
+        code->setMarks(std::move(lines));
         setPointButton->setEnabled(!armed && pos && bool(view->pointRequested));
-        setPointButton->setText(armed ? "采集中" : here ? "已选点" : "设采集点");
+        setPointButton->setText(armed ? "采集中" : here.isEmpty() ? "设采集点" : "已选点");
         QString help;
         if (armed) help="请先在事件面板停止采集，再更换采集点";
         else if (conflict) help="源码版本冲突，请核对后刷新";
@@ -523,7 +595,8 @@ struct SourceView::Impl {
         else help="仅选择位置。请在事件面板确认线程并开始采集";
         setPointButton->setToolTip(help);
         if (!pos) return;
-        const auto state=here ? (armed ? "正在采集" : "已选点，等待启动") : "指令执行前";
+        const auto state=here.isEmpty() ? QString("指令执行前") :
+            QString("采集点 %1 · %2").arg(here.join("、"),activeHere?"正在采集":"未挂载");
         const auto warning=pos->verified ? QString() : QString("构建未验证 · ");
         notify(QString("%1:%2   ·   %3%4   ·   %5   %6")
                .arg(shortPath(current)).arg(pos->line).arg(warning,state,hexAddress(pos->pc),pos->instruction));
@@ -532,21 +605,22 @@ struct SourceView::Impl {
     {
         const auto pos=candidate();
         if (armed || !pos || !view->pointRequested) return;
-        requested=pos;
-        requestedFile=localFile;
-        requestedDigest=contentDigest;
+        bindings.removeIf([&](const Binding &b){return b.point==*pos;});
+        bindings.append(Binding{*pos,localFile,contentDigest});
         view->pointRequested(*pos);
+        discardUnused();
     }
     bool canArm(const SourcePoint &p) const
     {
-        if (!requested || *requested!=p || (p.path==current && (conflict || loading))) return false;
-        if (requestedFile.isEmpty()) return true;
-        if (source::localPath(roots.local,source::relative(p.path,roots.build))!=requestedFile) return false;
-        QFile file(requestedFile);
+        const auto *b=binding(p);
+        if (!b || b->digest.isEmpty() || (p.path==current && (conflict || loading || b->digest!=contentDigest))) return false;
+        if (b->localFile.isEmpty()) return roots.useRemote;
+        if (source::localPath(roots.local,source::relative(p.path,roots.build))!=b->localFile) return false;
+        QFile file(b->localFile);
         if (!file.open(QIODevice::ReadOnly) || file.size()>maxFileSize) return false;
         const auto bytes=file.read(maxFileSize+1);
         return file.error()==QFileDevice::NoError && bytes.size()<=maxFileSize &&
-               QCryptographicHash::hash(bytes,QCryptographicHash::Sha256)==requestedDigest;
+               QCryptographicHash::hash(bytes,QCryptographicHash::Sha256)==b->digest;
     }
     void cancel()
     {
@@ -563,12 +637,11 @@ struct SourceView::Impl {
         fetch={};
         index={};
         current.clear();
-        point.reset();
-        requested.reset();
+        marks.clear();
+        selected.clear();
+        bindings.clear();
         displayedLine=0;
         contentDigest.clear();
-        requestedDigest.clear();
-        requestedFile.clear();
         armed=false;
         buildId.clear();
         conflict=false;
@@ -642,7 +715,7 @@ struct SourceView::Impl {
             tree->scrollToItem(tree->currentItem());
         });
     }
-    void open(QString path,int line=0)
+    void open(QString path,int line=0,std::optional<quint64> pc={})
     {
         cancel();
         if (!index.files.contains(path)) return;
@@ -670,7 +743,7 @@ struct SourceView::Impl {
         code->setPlaceholderText("正在读取源码…");
         textJob=background<Text>(view,[f=fetch,r=roots,path,m=index.md5.value(path)](const auto &p){
             return readText(f,r,path,m,p);
-        },[this,revision=generation](const Text &result){
+        },[this,revision=generation,pc](const Text &result){
             if (revision!=generation) return;
             textJob=nullptr;
             if (!result.error.isEmpty()) { showPlaceholder(result.error); return; }
@@ -678,27 +751,28 @@ struct SourceView::Impl {
             contentDigest=result.contentDigest;
             if (!localFile.isEmpty()) changed.addPath(localFile);
             conflict=result.conflict;
-            if (requested && requested->path==current && (conflict || requestedDigest!=contentDigest))
-                requested.reset();
+            bindings.removeIf([this](const Binding &b){
+                return b.point.path==current && (conflict || b.digest!=contentDigest || b.localFile!=localFile);
+            });
             badge->setText(result.status);
             badge->setToolTip(result.status);
             code->setSource(result.content,conflict ? QMap<int,QList<quint64>>{} : index.files.value(current));
             code->setPlaceholderText("空文件");
             loading=false;
             external->setEnabled(!conflict && !result.content.isEmpty());
-            jump(requestedLine);
+            jump(requestedLine,pc);
         });
     }
     void showPlaceholder(const QString &reason)
     {
-        if (requested && requested->path==current) requested.reset();
+        forgetFile();
         code->setPlaceholderText(reason+"\n\n"+current+"\n\n"+index.note);
         badge->setText("未关联源码");
         loading=false;
         selectLine();
         notify(reason);
     }
-    void jump(int line)
+    void jump(int line,std::optional<quint64> pc={})
     {
         const auto block=code->document()->findBlockByNumber(line-1);
         if (line<=0 || !block.isValid()) {
@@ -707,9 +781,9 @@ struct SourceView::Impl {
         }
         code->setTextCursor(QTextCursor(block));
         code->centerCursor();
-        selectLine();
+        selectLine(pc);
     }
-    void selectLine()
+    void selectLine(std::optional<quint64> pc={})
     {
         if (loading || current.isEmpty()) return;
         const int line=code->document()->isEmpty() ? requestedLine : code->textCursor().blockNumber()+1;
@@ -727,8 +801,13 @@ struct SourceView::Impl {
         if (hits.size()>1) candidates->addItem(QString("选择候选 · %1").arg(hits.size()));
         if (hits.isEmpty()) candidates->addItem("无映射");
         for (auto pc:hits) candidates->addItem(hexAddress(pc),pc);
-        if (point && point->path==current && point->line==line && hits.contains(point->pc) && (armed || requested==point))
-            candidates->setCurrentIndex(candidates->findData(point->pc));
+        if (!pc) for (const auto &m:std::as_const(marks)) {
+            if (m.tag==selected && m.point.path==current && m.point.line==line && binding(m.point)) {
+                pc=m.point.pc;
+                break;
+            }
+        }
+        if (pc && hits.contains(*pc)) candidates->setCurrentIndex(candidates->findData(*pc));
         candidates->setToolTip("DWARF 行表中的链接地址。多处候选需明确选择，行表本身不能保证可采集。");
         const QString prefix=QString("%1:%2   ·   ").arg(shortPath(current)).arg(line);
         if (hits.isEmpty()) notify(prefix+"此行无指令映射，不自动移至下一行。");
@@ -851,7 +930,7 @@ struct SourceView::Impl {
         for (auto *field:{origin,local,remote}) QObject::connect(field,&QLineEdit::textChanged,&dialog,refresh);
         refresh();
         if (dialog.exec()!=QDialog::Accepted || revision!=generation) return;
-        requested.reset();
+        bindings.clear();
         roots={source::normalized(origin->text().trimmed()),local->text(),source::normalized(remote->text().trimmed()),mode->currentIndex()==1};
         if (!key.isEmpty()) {
             settings.setValue(key+"build",roots.build);
@@ -926,10 +1005,29 @@ void SourceView::clearTarget() { impl_->reset(); }
 
 void SourceView::setPoint(std::optional<SourcePoint> point,bool armed)
 {
-    impl_->point=std::move(point);
-    impl_->armed=armed && impl_->point.has_value();
-    if (!impl_->point) impl_->requested.reset();
+    if (point) setPoints({SourceMark{*point,"A",armed}},"A",armed);
+    else setPoints({},QString(),false);
+}
+
+void SourceView::setPoints(const QList<SourceMark> &marks,const QString &selected,bool busy)
+{
+    impl_->marks=marks;
+    impl_->selected=selected;
+    impl_->armed=busy;
+    impl_->discardUnused();
     impl_->refreshPoint();
+}
+
+void SourceView::revealPoint(const SourcePoint &p)
+{
+    auto *row=impl_->leaves.value(p.path);
+    if (!row || !impl_->index.files.value(p.path).value(p.line).contains(p.pc)) return;
+    if (p.path!=impl_->current || impl_->loading) {
+        const QSignalBlocker guard(impl_->tree);
+        impl_->tree->setCurrentItem(row);
+        impl_->tree->scrollToItem(row);
+        impl_->open(p.path,p.line,p.pc);
+    } else impl_->jump(p.line,p.pc);
 }
 
 bool SourceView::canArm(const SourcePoint &point) const { return impl_->canArm(point); }

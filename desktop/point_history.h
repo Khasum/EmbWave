@@ -9,6 +9,7 @@ struct PointField {
     int id;
     QString name,type,location,reason,kind;
     int bytes;
+    bool operator==(const PointField &) const = default;
 };
 bool parsePointFields(const QJsonObject &o,QList<PointField> &out,QString &note);
 

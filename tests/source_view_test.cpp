@@ -307,5 +307,78 @@ int main(int argc,char **argv)
     CHECK(QThreadPool::globalInstance()->waitForDone(2000));
     app.processEvents();
     CHECK(calls==1 && !mapping->isEnabled() && code->toPlainText().isEmpty());
+
+    // Two PCs on one line, two threads at a shared PC, and a second source
+    // file. Selecting a tag must not silently rebind any other location.
+    const auto otherContents=QByteArray("int other() {\n    return 42;\n}\n");
+    QFile secondFile(tmp.filePath("src/other.cpp"));
+    CHECK(secondFile.open(QIODevice::WriteOnly));
+    CHECK(secondFile.write(otherContents)==otherContents.size());
+    secondFile.close();
+    auto multi=[&](const SourceRequest &r){
+        if (r.op==SourceOp::DecodedLines)
+            return SourceReply{lines+"/work/radar project/src/other.cpp:\nother.cpp 2 0x401010 x\nother.cpp - 0x401011\n",{}};
+        if (r.op==SourceOp::Digest && r.path=="/target/src/other.cpp")
+            return SourceReply{QCryptographicHash::hash(otherContents,QCryptographicHash::Sha256).toHex(),{}};
+        return mock(r);
+    };
+    QList<SourceMark> marks;
+    view.pointRequested=[&](const SourcePoint &p){
+        const auto tag=QString(QChar('A'+int(marks.size())));
+        marks.append({p,tag,false});
+        view.setPoints(marks,tag,false);
+    };
+    view.setTarget("/target/app",{},"22eeccff",multi,"device-1");
+    CHECK(QTest::qWaitFor([&]{return mapping->isEnabled();}));
+    CHECK(configure(false));
+    CHECK(QTest::qWaitFor([&]{return open->isEnabled() && options->count()==3;}));
+    options->setCurrentIndex(1);
+    mark->click();
+    options->setCurrentIndex(2);
+    mark->click();
+    mark->click();
+    CHECK(marks.size()==3 && marks[0].point.pc!=marks[1].point.pc && marks[1].point==marks[2].point);
+    CHECK(status->text().contains("B、C"));
+    const auto a=marks[0].point, b=marks[1].point;
+    CHECK(view.canArm(a) && view.canArm(b));
+    view.revealPoint(a);
+    CHECK(options->currentData().toULongLong()==a.pc);
+    auto *files=view.findChild<QTreeWidget*>("sourceFiles");
+    CHECK(files);
+    const auto rows=files->findItems("other.cpp",Qt::MatchExactly|Qt::MatchRecursive);
+    CHECK(rows.size()==1);
+    files->setCurrentItem(rows.first());
+    CHECK(QTest::qWaitFor([&]{return mark->isEnabled() && code->toPlainText().toUtf8()==otherContents;}));
+    mark->click();
+    CHECK(marks.size()==4 && marks.last().point.offset==0x1010);
+    const auto d=marks.last().point;
+    CHECK(view.canArm(a) && view.canArm(b) && view.canArm(d));
+    marks[1].active=true;
+    view.setPoints(marks,"B",true);
+    view.revealPoint(b);
+    CHECK(QTest::qWaitFor([&]{return options->currentData().toULongLong()==b.pc;}));
+    CHECK(!mark->isEnabled() && status->text().contains("正在采集"));
+    diamond(3);
+    CHECK(marks.size()==4);
+    marks.removeAt(1);
+    view.setPoints(marks,"A",false);
+    CHECK(view.canArm(b)); // C still owns the same instruction.
+    marks.removeAt(1);
+    view.setPoints(marks,"A",false);
+    CHECK(!view.canArm(b) && view.canArm(a) && view.canArm(d));
+    view.revealPoint(d);
+    CHECK(QTest::qWaitFor([&]{return options->currentData().toULongLong()==d.pc;}));
+    CHECK(input.open(QIODevice::Append));
+    input.write("// edited while other.cpp is visible");
+    input.close();
+    CHECK(!view.canArm(a) && view.canArm(d));
+    view.revealPoint(a);
+    CHECK(QTest::qWaitFor([&]{return badge->text().contains("不一致");}));
+    CHECK(!view.canArm(a) && view.canArm(d) && !mark->isEnabled());
+    CHECK(configure(true));
+    CHECK(QTest::qWaitFor([&]{return badge->text().contains("已验证");}));
+    CHECK(!view.canArm(a) && !view.canArm(d));
+    view.clearTarget();
+    CHECK(!view.canArm(a) && !view.canArm(d));
     return 0;
 }
