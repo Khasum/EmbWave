@@ -198,7 +198,7 @@ python3 -B tests/point_tcp_impact.py out/collector/embwave-collector out/collect
 python3 tools/point_impact_view.py measurements --html measurements/report.html
 ```
 
-提交到仓库的 Orin 与 WSL2 原始记录也有一个离线回归测试。它会重新生成 78 组条件的 CSV 和 HTML，并与 `docs/m115/summary.csv` 做摘要校验。该测试只检查记录完整性和报告生成，不会把历史数据当作新的硬件测量。
+提交到仓库的 Orin 与 WSL2 原始记录也有一个离线回归测试。它会重新生成 78 组条件的 CSV 和 HTML，与 `docs/m115/summary.csv` 做摘要校验，并确认每个平台都保留基线、1/4 点、0/1/4/8 变量、每次命中和每 10 次抽样模式。该测试只检查记录完整性和报告生成，不会把历史数据当作新的硬件测量。
 
 ```bash
 ctest --test-dir build -R '^point_impact_report$' --output-on-failure

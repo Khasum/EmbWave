@@ -50,6 +50,16 @@ def main() -> int:
                 raise AssertionError(f"{host} matrix is incomplete")
             if {int(row["points"]) for row in host_rows} != {0, 1, 4}:
                 raise AssertionError(f"{host} point-count coverage is incomplete")
+            required_modes = {(0, 0, 1)} | {
+                (points, fields, every)
+                for points in (1, 4)
+                for fields, every in ((0, 1000000), (0, 1), (1, 1),
+                                      (4, 1), (8, 1), (8, 10))
+            }
+            modes = {(int(row["points"]), int(row["fields"]), int(row["every"]))
+                     for row in host_rows}
+            if modes != required_modes:
+                raise AssertionError(f"{host} variable and hit-frequency coverage is incomplete")
             if any(int(row["failed"]) for row in host_rows):
                 raise AssertionError(f"{host} contains failed benchmark trials")
         report = output / "report.html"
