@@ -2,6 +2,7 @@
 
 - **状态**　产品方向与界面已讨论确认，技术方案和阶段划分供开发评审。
 - **实施进度**　[M10 工作区与双平台实测](m10-workspace.md) · [M10 周期采样与扰动](m10-performance.md)。下文保留 M9 时的设计基线和未来阶段目标。
+- **M11.0 可行性**　[Orin 和 WSL2 硬件执行断点实测](m11-hardware-breakpoints.md)已通过。后续单点事件采集优先评估 Perf 硬件断点，保留 Uprobe 可选后端。
 - **基线**　EmbWave 0.2.0 · M9，仓库提交 `a5317ee`，2026-12-28 整理。
 - **适用范围**　Windows x64 上位机，Linux x86_64 / ARM64 目标机，首批验证环境为 WSL2 与 Jetson Orin。
 
