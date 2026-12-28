@@ -378,6 +378,17 @@ struct ReplayDialog::Impl : QObject {
             if (row<0 || row>=pointTable->rowCount()) return;
             openSourceAt(pointTable->item(row,0)->text());
         });
+        connect(pointTable,&QTableWidget::cellClicked,this,[this](int row,int) {
+            if (row<0 || row>=pointTable->rowCount()) return;
+            bool ok=false;
+            const auto ns=pointTable->item(row,2)->text().toULongLong(&ok);
+            const auto tag=pointTable->item(row,0)->text();
+            if (ok && source.seekDeviceNs(ns) && source.current()) {
+                refresh(source.current()->sequence);
+                status->setText(QString("已定位采集点 %1 · 设备时间 %2 ns · 当前原始记录 %3")
+                    .arg(tag).arg(ns).arg(source.current()->sequence));
+            }
+        });
         connect(compare,&QPushButton::clicked,this,[this] {
             const auto rows=decoder.frames().window();
             if (!compareGroup || rows.size()<2) return;

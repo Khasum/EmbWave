@@ -105,6 +105,10 @@ int main(int argc,char **argv) {
     table->selectRow(6);
     app.processEvents();
     CHECK(points->rowCount()==2);
+    CHECK(QMetaObject::invokeMethod(points,"cellClicked",Qt::DirectConnection,
+                                    Q_ARG(int,0),Q_ARG(int,2)));
+    CHECK(points->rowCount()==1 && table->currentRow()==3 &&
+          details->toPlainText().contains("序号   4"));
     latest->click();
     app.processEvents();
     CHECK(!latest->isEnabled());
