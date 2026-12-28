@@ -1,4 +1,5 @@
 #include "replay_dialog.h"
+#include "replay_decoder.h"
 #include "replay_source.h"
 
 #include <QHBoxLayout>
@@ -14,6 +15,7 @@ namespace monitor {
 struct ReplayDialog::Impl : QObject {
     ReplayDialog *dialog;
     ReplaySource source;
+    ReplayDecoder decoder;
     QString path;
     QLabel *status=new QLabel;
     QLabel *metadata=new QLabel;
@@ -71,6 +73,7 @@ struct ReplayDialog::Impl : QObject {
             return;
         }
         const auto &m=source.metadata();
+        const auto decoded=decoder.decode(source,m["arch"].toString());
         metadata->setText(QString("文件   %1\n会话   %2\n架构   %3\n记录块   %4 · 有设备时间 %5")
             .arg(path,m["sessionId"].toString("—"),m["arch"].toString("—"))
             .arg(source.size()).arg(source.timedEntryCount()));
@@ -81,10 +84,13 @@ struct ReplayDialog::Impl : QObject {
             table->setItem(i,1,new QTableWidgetItem(ReplaySource::kindName(entry.kind)));
             table->setItem(i,2,new QTableWidgetItem(entry.deviceNs?QString::number(entry.deviceNs):"—"));
             table->setItem(i,3,new QTableWidgetItem(QString::number(entry.payload.size())));
-            table->setItem(i,4,new QTableWidgetItem(entry.kind==RecordingKind::Gap?"缺口":"原始载荷"));
+            table->setItem(i,4,new QTableWidgetItem(decoder.statusAt(i)));
         }
-        if (source.size()>20000) status->setText("仅显示前 20,000 个记录块。"+source.statusText());
-        else status->setText(source.statusText());
+        const auto decodeSummary=QString("快照 %1 · EWF1 %2 · 点 JSON %3 · 配置 %4 · Gap %5 · 无效 %6")
+            .arg(decoded.snapshots).arg(decoded.fastBlocks).arg(decoded.pointFrames)
+            .arg(decoded.configs).arg(decoded.gaps).arg(decoded.invalid);
+        if (source.size()>20000) status->setText("仅显示前 20,000 个记录块。"+decodeSummary);
+        else status->setText(source.statusText()+"\n"+decodeSummary);
         previous->setEnabled(false);
         next->setEnabled(source.size()>0);
         if (source.size()>0) {

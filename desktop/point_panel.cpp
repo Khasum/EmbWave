@@ -245,6 +245,7 @@ struct PointPanel::Impl : QObject {
     EventTable *model=new EventTable(table);
     IntervalPlot *plot=id(new IntervalPlot,"pointPlot");
     PointGroup group;
+    QByteArray lastConfig;
     FramePanel *frames=new FramePanel(group);
     QPushButton *frameConfigure=id(new QPushButton("帧关联…"),"frameConfigure");
     QPushButton *frameLocate=id(new QPushButton("定位帧"),"frameLocate");
@@ -753,6 +754,7 @@ struct PointPanel::Impl : QObject {
     void reset() {
         retire();
         group={};
+        lastConfig.clear();
         dropFrames();
         selected.clear();
         pendingQueries.clear();
@@ -846,6 +848,13 @@ struct PointPanel::Impl : QObject {
         if (const auto why=frames->resolve(pendingLanes);!why.isEmpty()) return message(why);
         const auto expected=channel;
         const auto plan=group.command(build);
+        if (host->rawConfig) {
+            const QJsonObject config{{"type","point-config"},
+                                     {"buildId",build},
+                                     {"command",QString::fromLatin1(plan)}};
+            lastConfig=QJsonDocument(config).toJson(QJsonDocument::Compact);
+            host->rawConfig(lastConfig);
+        }
         QStringList details;
         for (const auto &[key,t]:group.tracks) if (t.enabled) {
             QStringList names;
@@ -1292,6 +1301,9 @@ PointPanel::PointPanel(SourceView *source,QTabWidget *right,QTabWidget *bottom)
 PointPanel::~PointPanel()=default;
 bool PointPanel::busy() const {return d->busy();}
 void PointPanel::stop() {d->disarm();}
+void PointPanel::emitRecordingConfig() {
+    if (!d->lastConfig.isEmpty() && d->host->rawConfig) d->host->rawConfig(d->lastConfig);
+}
 void PointPanel::setTarget(QString id,QString name) {
     d->build=std::move(id);
     d->identity=std::move(name);

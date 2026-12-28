@@ -17,8 +17,10 @@ public:
     // Called on the GUI thread after a point-channel JSON frame is decoded.
     // Recording consumers should copy or enqueue immediately.
     std::function<void(const QByteArray&,quint64)> rawEvent;
+    std::function<void(const QByteArray&)> rawConfig;
     void setTarget(QString buildId,QString identity);
     void disconnectTarget();
+    void emitRecordingConfig();
     bool busy() const;
     void stop();
 private:

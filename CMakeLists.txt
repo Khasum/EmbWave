@@ -116,6 +116,7 @@ add_library(monitor_ui STATIC
     desktop/frame_compare_panel.cpp
     desktop/recording.cpp
     desktop/replay_source.cpp
+    desktop/replay_decoder.cpp
     desktop/replay_dialog.cpp
     desktop/frame_timeline.cpp
     desktop/fast_history.cpp
@@ -210,6 +211,9 @@ if(BUILD_TESTING)
     add_executable(replay_test tests/replay_test.cpp)
     target_link_libraries(replay_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME replay COMMAND replay_test)
+    add_executable(replay_decode_test tests/replay_decode_test.cpp)
+    target_link_libraries(replay_decode_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME replay_decode COMMAND replay_decode_test)
     add_executable(replay_ui_test tests/replay_ui_test.cpp)
     target_link_libraries(replay_ui_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME replay_ui COMMAND replay_ui_test -platform offscreen)

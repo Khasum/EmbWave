@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
@@ -147,6 +148,7 @@ struct DebugPage::Impl : QObject {
     QList<QDockWidget*> panels;
     QByteArray defaults;
     QString layoutKey;
+    QByteArray lastInfoConfig,lastCatalogConfig,lastFastConfig;
 
     explicit Impl(DebugPage *p) :page(p) {
         auto *outer=new QVBoxLayout(p);
@@ -195,6 +197,9 @@ struct DebugPage::Impl : QObject {
         point->stateChanged=[this]{controls();};
         point->rawEvent=[this](const QByteArray &payload,quint64 deviceNs) {
             if (page->rawPointEvent) page->rawPointEvent(owner,payload,deviceNs);
+        };
+        point->rawConfig=[this](const QByteArray &payload) {
+            if (page->rawConfig) page->rawConfig(owner,payload);
         };
         addDock("debugWatchDock","采集配置",side,Qt::RightDockWidgetArea);
         addDock("debugScopeDock","数据视图",lower,Qt::BottomDockWidgetArea);
@@ -486,6 +491,15 @@ struct DebugPage::Impl : QObject {
         }
         clearMarkers();
         if (!live.configure(revision,period,ids,groups)) return finish("无效的采集参数，请重新连接并选择变量");
+        if (page->rawConfig) {
+            QJsonArray selectedIds;
+            for (const auto id:ids) selectedIds.append(id);
+            const QJsonObject config{{"type","fast-config"},{"revision",int(revision)},
+                {"periodUs",period},{"count",groups},{"cpu",cpu->value()},
+                {"ids",selectedIds}};
+            lastFastConfig=QJsonDocument(config).toJson(QJsonDocument::Compact);
+            page->rawConfig(owner,lastFastConfig);
+        }
         timingAge.invalidate();
         timing={};
         single=groups>0;
@@ -583,6 +597,7 @@ struct DebugPage::Impl : QObject {
         target->setText(name);
         target->setToolTip(Qt::convertFromPlainText(name));
         buildId.clear();diagnostics.clear();
+        lastInfoConfig.clear();lastCatalogConfig.clear();lastFastConfig.clear();
         hint->setToolTip({});
         point->setTarget({},{});
         side->setCurrentIndex(0);
@@ -645,6 +660,10 @@ struct DebugPage::Impl : QObject {
         }
         auto obj=QJsonDocument::fromJson(bytes.toByteArray()).object();
         const auto kind=obj["type"].toString();
+        if (kind=="info") lastInfoConfig=bytes.toByteArray();
+        if (kind=="catalog") lastCatalogConfig=bytes.toByteArray();
+        if (page->rawConfig && (kind=="info" || kind=="catalog" || kind=="error"))
+            page->rawConfig(owner,bytes.toByteArray());
         if (kind=="info") {
             readMeta(obj);
             hint->setText(obj["symbolNote"].toString().left(160)+"  ·  正在检查只读通道");
@@ -720,6 +739,12 @@ DebugPage::DebugPage(QWidget *parent):QWidget(parent),impl_(std::make_unique<Imp
     setObjectName("debugWorkspace");
 }
 DebugPage::~DebugPage()=default;
+void DebugPage::emitRecordingConfig() {
+    impl_->point->emitRecordingConfig();
+    if (!impl_->owner || !rawConfig) return;
+    for (const auto &payload:{impl_->lastInfoConfig,impl_->lastCatalogConfig,impl_->lastFastConfig})
+        if (!payload.isEmpty()) rawConfig(impl_->owner,payload);
+}
 void DebugPage::refresh(Session *s) {
     impl_->setDevice(s);
     if (impl_->live.complete() && !impl_->frozen && impl_->chart->property("lastUs").toLongLong()!=impl_->live.lastUs())

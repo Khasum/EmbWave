@@ -475,6 +475,7 @@ struct Window::Impl : QObject {
             return;
         }
         recordingSession.store(session,std::memory_order_release);
+        debug->emitRecordingConfig();
         status->setText("录制中 · "+QFileInfo(path).fileName());
         updateRecordingActions();
     }
@@ -524,6 +525,10 @@ struct Window::Impl : QObject {
         debug->rawPointEvent=[this](Session *session,const QByteArray &payload,quint64 deviceNs) {
             if (recordingSession.load(std::memory_order_acquire)!=session) return;
             record(RecordingKind::PointJson,payload,deviceNs);
+        };
+        debug->rawConfig=[this](Session *session,const QByteArray &payload) {
+            if (recordingSession.load(std::memory_order_acquire)!=session) return;
+            record(RecordingKind::Config,payload,0);
         };
         if (!keepDashboard) {
             const auto dir=QFileInfo(settings.fileName()).absoluteDir();

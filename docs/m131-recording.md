@@ -1,6 +1,6 @@
 # M13.1 录制基础层
 
-当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列、RecordingController、三条实时链路的菜单式手动录制接线，以及 ReplaySource 和只读录制查看窗口。Watch、示波器和点事件模型的完整离线重放仍待后续提交。
+当前仓库处于 M13.1 开发阶段。已完成 EWREC1 容器、读取校验、有界异步写入队列、RecordingController、三条实时链路的菜单式手动录制接线，以及 ReplaySource、ReplayDecoder 和只读录制查看窗口。Watch、示波器和点事件模型的完整离线重放仍待后续提交。
 
 ## 已实现的容器
 
@@ -28,7 +28,7 @@ desktop/recording.h 和 desktop/recording.cpp 提供 RecordingWriter 与 Recordi
 
 RecordingQueue 使用独立线程写入 RecordingWriter。生产者只复制载荷到有界队列，队列上限为 2,048 块和 64 MiB。队列满、载荷过大或磁盘写入失败时返回失败并累计 dropped，业务通道不会等待磁盘。RecordingController 为每次成功录制生成单调序号，并在后续可入队时补写 Gap 块，记录被丢弃的数量和原因。
 
-桌面端的“录制”菜单提供开始和停止操作。首版一次只绑定当前选中的设备，元数据写入会话 ID、架构、采集器版本和用户提供的设备别名，不写入 SSH 地址、密码、私钥、源码或 ELF。停止时等待有界队列排空并原子封存文件，磁盘失败会给出明确错误。
+桌面端的“录制”菜单提供开始、停止和打开操作。首版一次只绑定当前选中的设备，元数据写入会话 ID、架构、采集器版本和用户提供的设备别名，不写入 SSH 地址、密码、私钥、源码或 ELF。停止时等待有界队列排空并原子封存文件，磁盘失败会给出明确错误。目录、FAST 计划和点计划作为低频 Config 块保存，开始录制时也会补写当前已知的配置，便于回放时恢复校验上下文。
 
 ## 时间索引
 
@@ -42,8 +42,8 @@ RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBo
 - DebugPage 的 EWF1 高速 Watch 批次。rawFastBlock 在 GUI 线程上于 FastHistory 校验成功后触发，设备时间取本批次最后一个有效行。
 - PointPanel 的点事件 JSON 和 FrameHistory 配置。rawEvent 在 GUI 线程上于 JSON 解码后触发，事件批次取第一个事件的设备时间，握手和配置帧的时间为 0。
 
-当前可以从桌面端点击开始或停止录制，也可以打开 EWREC1 文件查看原始块、状态、序号和设备时间定位。查看窗口不会把原始载荷误解为业务值，也不会补齐 Gap。下一步是把 ReplaySource 的各类块适配到 LiveModel、FastHistory、PointHistory 和 M12.2 双帧比较视图，并补充断线结束标记。
+当前可以从桌面端点击开始或停止录制，也可以打开 EWREC1 文件查看原始块、状态、序号和设备时间定位。ReplayDecoder 已复用 LiveModel 和 FastHistory 的校验入口，点 JSON 仍只做结构级保留，不把未经点位计划验证的值显示为有效。查看窗口不会补齐 Gap。下一步是把点事件适配到 PointHistory、把有效快照接入离线设备页和示波器，以及补充断线结束标记。
 
 ## 验证
 
-Windows Release 下非集成 ctest 为 25/25 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调，replay 测试覆盖顺序游标、混合通道时间索引、Gap 保留和时间定位。WSL2 的 Linux 采集器回归为 12/12 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。
+Windows Release 下非集成 ctest 为 27/27 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调，replay 测试覆盖顺序游标、混合通道时间索引、Gap 保留、时间定位、Watch 目录和 FAST 配置解码，以及离线窗口渲染。WSL2 的 Linux 采集器回归为 12/12 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。
