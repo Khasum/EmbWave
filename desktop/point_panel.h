@@ -24,6 +24,7 @@ public:
     std::function<bool(const ConditionalPointRule&,QString&)> conditionalStart;
     std::function<bool(const QByteArray&,QString&)> conditionalIngest;
     std::function<bool(const QString&,QString&)> conditionalStop;
+    std::function<bool(const QByteArray&,quint64,QString&)> conditionalSegment;
     void setTarget(QString buildId,QString identity);
     void disconnectTarget();
     void emitRecordingConfig();

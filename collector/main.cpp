@@ -43,6 +43,7 @@ constexpr char help[] =
     "       embwave-collector --watch-info PID START_TICKS BOOT_ID\n"
     "       embwave-collector --point PID START_TICKS BOOT_ID\n"
     "  Point: LIST, LOCALS BUILD_ID FILE_OFFSET, DISARM [TAG], PING, STOP.\n"
+    "         CONDITION TAG FIELD COMPARATOR THRESHOLD PRE_NS POST_NS COOLDOWN_NS REPEAT [CAPACITY]\n"
     "         ARM BUILD_ID TID THREAD_TICKS FILE_OFFSET EVERY_N [ID,ID,...]\n"
     "         SLOTS BUILD_ID TID THREAD_TICKS FILE_OFFSET\n"
     "         GROUP BUILD_ID TAG:TID:THREAD_TICKS:FILE_OFFSET:EVERY_N:IDS [...]\n"

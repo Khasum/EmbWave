@@ -491,6 +491,27 @@ struct Window::Impl : QObject {
         return conditionalRecorder.interrupt(reason,error);
     }
 
+    bool ingestConditionalSegment(Session *session,const QByteArray &payload,
+                                  quint64 deviceNs,QString &error) {
+        if (!session || recordingSession.load(std::memory_order_acquire)!=session) {
+            error="条件段来源不是当前录制设备";
+            return false;
+        }
+        if (!recording.active()) {
+            error="全量录制尚未启动";
+            return false;
+        }
+        ConditionalPointRule rule;
+        CaptureSegment segment;
+        if (!decodeConditionalSegment(payload,rule,segment,error)) return false;
+        const auto timestamp=segment.triggerNs?segment.triggerNs:deviceNs;
+        if (!recording.push(RecordingKind::ConditionJson,payload,timestamp)) {
+            error=recording.failure().isEmpty()?QString("条件段写盘失败"):recording.failure();
+            return false;
+        }
+        return true;
+    }
+
     void startRecording() {
         if (!live || current<0 || current>=sessions.size()) {
             QMessageBox::information(window,"开始录制","请先连接并选择一台 Linux 设备。");
@@ -579,6 +600,10 @@ struct Window::Impl : QObject {
         };
         debug->conditionalStop=[this](Session *session,const QString &reason,QString &error) {
             return stopConditional(session,reason,error);
+        };
+        debug->conditionalSegment=[this](Session *session,const QByteArray &payload,
+                                         quint64 deviceNs,QString &error) {
+            return ingestConditionalSegment(session,payload,deviceNs,error);
         };
         debug->rawConfig=[this](Session *session,const QByteArray &payload) {
             if (recordingSession.load(std::memory_order_acquire)!=session) return;

@@ -49,6 +49,12 @@ int main() {
     CHECK(decodedRule.tag=="C" && decodedRule.fieldIndex==0 &&
           decodedSegment.triggerNs==1100 && decodedSegment.samples.size()==4);
 
+    // The Linux collector emits the same self-describing frame directly.
+    const QByteArray deviceSegment=R"json({"type":"condition-segment","version":1,"tag":"C","fieldIndex":0,"comparator":3,"threshold":"10.000000","preWindowNs":"100","postWindowNs":"50","repeat":false,"cooldownNs":"0","triggerNs":"1100","firstNs":"1000","lastNs":"1150","preWindowComplete":true,"postWindowComplete":true,"interrupted":false,"missingConditions":"0","reason":"后窗完成","samples":[{"ns":"1000","value":"1.000000","payload":"WzEwMDAsMSxbIjEiXV0="},{"ns":"1050","value":"2.000000"},{"ns":"1100","value":"20.000000"},{"ns":"1150","value":"21.000000"}]})json";
+    CHECK(decodeConditionalSegment(deviceSegment,decodedRule,decodedSegment,error));
+    CHECK(decodedSegment.triggerNs==1100 && decodedSegment.samples.front().payload==
+          QByteArray("[1000,1,[\"1\"]]"));
+
     // Null or malformed numeric values are unknown and do not trigger.
     adapter.reset();
     CHECK(adapter.arm());

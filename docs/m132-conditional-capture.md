@@ -16,6 +16,7 @@
 - EWREC 条件段。新增 `ConditionJson` 块类型，封存规则、触发时间、窗口完整性、缺值、原因和样本。回放解码器会校验版本、时间、数值和样本边界。
 - 显式写盘桥接。`ConditionalPointRecorder` 将适配器封存段送入有界 `RecordingController`，写盘失败会返回错误。它不会自动改变手动全量录制。
 - 实时规则编辑。PointPanel 在已有点事件运行时提供条件录制对话框，可以选择采集点、局部变量、比较方式、阈值、前后窗、重复和冷却。条件逻辑只在事件到达桌面端后执行，不进入硬件断点命中路径。写入桥会核对事件所属会话，设备切换时不会把旧设备的事件送入新录制。
+- 设备侧缓存核心。Linux 采集器新增无 Qt 的 `ConditionCapture` 状态机和 `CONDITION` 控制命令。它在已选变量的 Point 采样旁路维护有限历史并输出与 `ConditionJson` 同结构的 `condition-segment` 帧。当前保留原始 PointJson 以确保旧桌面端兼容，PointPanel 仍默认使用桌面端适配器。设备侧条件缓存异常会输出 `condition-failed`，清除旁路并继续传输普通点事件。
 
 ## 状态和边界
 
@@ -38,11 +39,11 @@
 
 ## 当前接入边界
 
-离线回放已经接入条件窗口对话框，规则可以作用于封存的已校验 PointHistory。实时调试工作区也可以在点事件运行时布防条件规则，条件段通过显式写盘桥接进入当前 EWREC。默认手动录制仍是全量录制，条件功能不会自动改变既有录制行为。当前条件判断位于 Windows 事件接收边界，尚未迁移到设备侧，也没有设备侧预触发缓存和本地断线取回。后续接入时应保留规则版本、触发点、丢失计数和封存原因。
+离线回放已经接入条件窗口对话框，规则可以作用于封存的已校验 PointHistory。实时调试工作区也可以在点事件运行时布防条件规则，条件段通过显式写盘桥接进入当前 EWREC。采集器已经具备实验性的设备侧条件缓存旁路，但默认手动录制仍是全量录制，PointPanel 尚未自动发送 `CONDITION` 指令，也没有设备侧 spool 和断线取回。后续桌面接入时应保留规则版本、触发点、丢失计数和封存原因。设备侧 64 位整数条件目前转换为 double，超过 2^53 的阈值应谨慎使用。
 
 ## 验证
 
-Windows Release 非集成 CTest 通过 32/32，其中新增 `capture_window`、`conditional_point` 和 `conditional_recorder` 覆盖完整前后窗、前窗不足、重复与冷却、后窗冲突、异常中断、缺值、倒序时间、PointJson 批次校验、非匹配点位过滤、ConditionJson 编解码和有界录制写盘。回放 UI 验证条件窗口对话框和结果定位，实时 PointPanel 路径已完成编译回归，`replay_decode` 验证条件段回放校验。WSL2 采集器构建及回归通过 13/13。WSL2 本轮只验证采集器，没有 Linux Qt 桌面构建。Orin 本轮未取得新的连接证据，不能把本次状态机测试解释成 ARM64 实机验证。
+Windows Release 非集成 CTest 通过 33/33，其中新增 `capture_window`、`conditional_point` 和 `conditional_recorder` 覆盖完整前后窗、前窗不足、重复与冷却、后窗冲突、异常中断、缺值、倒序时间、PointJson 批次校验、非匹配点位过滤、ConditionJson 编解码和有界录制写盘。回放 UI 验证条件窗口对话框和结果定位，实时 PointPanel 路径已完成编译回归，`replay_decode` 验证条件段回放校验。WSL2 采集器构建及回归通过 15/15，新增 `collector_condition_capture` 覆盖设备侧比较器、缓存淘汰和中断状态。WSL2 本轮只验证采集器，没有 Linux Qt 桌面构建。Orin 本轮未取得新的连接证据，不能把本次状态机测试解释成 ARM64 实机验证。
 
 从仓库根目录复现 Windows 核心测试可以使用以下命令。
 

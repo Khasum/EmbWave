@@ -1,4 +1,5 @@
 #include "point.h"
+#include "condition_capture.h"
 #include "point_snapshot.h"
 #include "sampler.h"
 #include "watch.h"
@@ -24,6 +25,7 @@
 #include <cerrno>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -417,6 +419,28 @@ string scalar(const Field &field,uint64_t raw) {
     return "\""+to_string(raw)+"\"";
 }
 
+std::optional<double> numeric(const Field &field,uint64_t raw) {
+    if (field.bytes<8) raw&=(uint64_t(1)<<(8*field.bytes))-1;
+    if (field.kind=='b') return raw?1.0:0.0;
+    if (field.kind=='f') {
+        double value;
+        if (field.bytes==4) {
+            float f;
+            std::memcpy(&f,&raw,sizeof(f));
+            value=f;
+        } else std::memcpy(&value,&raw,sizeof(value));
+        return std::isfinite(value)?std::optional<double>(value):std::nullopt;
+    }
+    if (field.kind=='i') {
+        const auto sign=uint64_t(1)<<(8*field.bytes-1);
+        if (raw&sign)
+            return -static_cast<double>(sign-(raw^sign));
+        return static_cast<double>(raw);
+    }
+    if (field.kind=='u') return static_cast<double>(raw);
+    return std::nullopt;
+}
+
 struct Selection {
     std::vector<unsigned> ids;
     std::vector<Field> fields;
@@ -454,7 +478,9 @@ struct Selection {
 
     // Resolve every field exclusively from this breakpoint's perf sample.
     // No memory read after resuming the thread and no raw context on the wire.
-    void append(string &row,Record record) const {
+    void append(string &row,Record record,
+                std::vector<std::optional<double>> *values=nullptr) const {
+        if (values) values->clear();
         if (!mask) {
             if (record.left) invalidRecord();
             return;
@@ -482,19 +508,25 @@ struct Selection {
         row+=",[";
         for (const auto &f:fields) {
             if (row.back()!='[') row+=',';
-            if (abi==PERF_SAMPLE_REGS_ABI_NONE) {row+="null";continue;}
+            if (abi==PERF_SAMPLE_REGS_ABI_NONE) {
+                row+="null";
+                if (values) values->push_back(std::nullopt);
+                continue;
+            }
             uint64_t raw=regs[f.reg];
             if (f.stack) {
                 const auto sp=regs[spReg],address=raw+uint64_t(f.offset);
                 if (!sp || (f.offset<0?address>raw:address<raw) || address<sp ||
                     f.bytes>bytes.left || address-sp>bytes.left-f.bytes) {
                     row+="null";
+                    if (values) values->push_back(std::nullopt);
                     continue;
                 }
                 raw=0;
                 bytes.copy(&raw,f.bytes,address-sp);
             }
             row+=scalar(f,raw);
+            if (values) values->push_back(numeric(f,raw));
         }
         row+=']';
     }
@@ -547,10 +579,12 @@ struct Config {
 class Point {
     const Target &target_;
     int tid_;
-    string start_,suffix_;
+    string start_,tag_,suffix_;
     File thread_,event_;
     Mapping ring_;
     Selection selection_;
+    std::unique_ptr<ConditionCapture> condition_;
+    std::vector<std::optional<double>> conditionValues_;
     uint64_t offset_,pc_,every_,tail_=0,lastTime_=0,hits_=0,samples_=0,lost_=0,throttle_=0;
     uint64_t nextReport_=0;
     bool armed_=false;
@@ -578,7 +612,7 @@ class Point {
     }
 public:
     Point(const Target &target,const Config &cfg,unsigned budget)
-        : target_(target),tid_(cfg.tid),start_(cfg.start),
+        : target_(target),tid_(cfg.tid),start_(cfg.start),tag_(cfg.tag),
           suffix_(cfg.tag.empty()?"":",\"tag\":"+jsonString(cfg.tag)),
           selection_(cfg.selection),offset_(cfg.offset),pc_(target.address(offset_)),every_(cfg.every) {
         thread_.fd=target.openThread(tid_);
@@ -623,13 +657,36 @@ public:
         if (armed_) ioctl(event_.fd,PERF_EVENT_IOC_DISABLE,0);
     }
     int fd() const {return event_.fd;}
+    bool configureCondition(const ConditionRule &rule,string &error) {
+        if (condition_) {
+            error="条件采集已经启动";
+            return false;
+        }
+        if (rule.tag!=tag_ || tag_.empty()) {
+            error="条件采集点编号与当前点不匹配";
+            return false;
+        }
+        if (selection_.fields.empty() || rule.fieldIndex>=selection_.fields.size()) {
+            error="条件变量没有随采集点选中";
+            return false;
+        }
+        if (!supported(selection_.fields[rule.fieldIndex])) {
+            error="条件变量不是设备支持的数值类型";
+            return false;
+        }
+        auto capture=std::make_unique<ConditionCapture>();
+        if (!capture->configure(rule,{},&error) || !capture->arm(&error)) return false;
+        condition_=std::move(capture);
+        return true;
+    }
+    bool conditionActive() const { return bool(condition_); }
     string acknowledgement() {
         check();
         readCount();
         nextReport_=monotonicNs()+idleNs;
         return "{\"type\":\"armed\",\"tid\":"+to_string(tid_)+",\"every\":"+to_string(every_)+
                ",\"offset\":\""+to_string(offset_)+"\",\"pc\":\""+to_string(pc_)+"\""+
-               selection_.confirmed()+suffix_+"}";
+               selection_.confirmed()+suffix_+",\"conditionDevice\":true}";
     }
     void drain(Channel &out,bool finish) {
         if (finish) disable();
@@ -654,10 +711,26 @@ public:
                     !e.ns || e.ns<lastTime_) invalidRecord();
                 lastTime_=e.ns;
                 ++samples_;
+                string eventRow="[\""+to_string(e.ns)+"\","+to_string(e.cpu);
+                selection_.append(eventRow,record,condition_?&conditionValues_:nullptr);
+                eventRow+=']';
+                if (condition_) {
+                    const auto field=condition_->rule().fieldIndex;
+                    const auto value=field<conditionValues_.size()?
+                        conditionValues_[field]:std::nullopt;
+                    string conditionError;
+                    const auto segment=condition_->push({e.ns,value,eventRow},&conditionError);
+                    if (segment) out.send(encodeConditionSegment(*segment));
+                    if (!conditionError.empty()) {
+                        out.send("{\"type\":\"condition-failed\",\"tag\":"+
+                                 jsonString(tag_)+",\"message\":"+
+                                 jsonString(conditionError)+"}");
+                        condition_.reset();
+                        conditionValues_.clear();
+                    }
+                }
                 if (n) rows+=',';
-                rows+="[\""+to_string(e.ns)+"\","+to_string(e.cpu);
-                selection_.append(rows,record);
-                rows+=']';
+                rows+=eventRow;
                 if (++n==256) {batch(out,rows); n=0; rows.clear();}
             } else if (h.type==PERF_RECORD_LOST) {
                 struct { perf_event_header header; uint64_t id,lost; } loss{};
@@ -671,6 +744,12 @@ public:
         __atomic_store_n(&meta->data_tail,tail_,__ATOMIC_RELEASE);
         if (n || (!finish && monotonicNs()>=nextReport_)) batch(out,rows);
         if (finish) {
+            if (condition_) {
+                const auto segment=condition_->finish("用户停止");
+                if (segment) out.send(encodeConditionSegment(*segment));
+                condition_.reset();
+                conditionValues_.clear();
+            }
             // A full ring may have no room to emit its pending LOST record.
             // Compare only after disable and final drain, never mid-batch.
             const auto expected=hits_/every_;
@@ -695,6 +774,16 @@ int threadId(string_view arg) {
     const auto n=number(arg);
     if (!n || n>INT32_MAX) throw Error("command","线程编号超出允许范围");
     return int(n);
+}
+
+double realNumber(string_view arg) {
+    string text(arg);
+    char *end=nullptr;
+    errno=0;
+    const double value=std::strtod(text.c_str(),&end);
+    if (errno==ERANGE || !end || end!=text.c_str()+text.size() || !std::isfinite(value))
+        throw Error("command","条件阈值必须是有限十进制数");
+    return value;
 }
 
 string problem(const char *type,const string &tag,const Error &e) {
@@ -781,6 +870,43 @@ class Session {
         const auto n=availableSlots(target_,tid,start,number(args));
         out_.send("{\"type\":\"slots\",\"tid\":"+to_string(tid)+
                   ",\"available\":"+to_string(n)+",\"capped\":"+(n==maxPoints?"true":"false")+"}");
+    }
+
+    void condition(string_view args) {
+        if (active_.empty()) throw Error("busy","请先启动采集点");
+        const auto tag=string(take(args));
+        const auto field=number(take(args));
+        const auto comparator=number(take(args));
+        ConditionRule rule;
+        rule.tag=tag;
+        rule.fieldIndex=static_cast<size_t>(field);
+        rule.comparator=static_cast<ConditionComparator>(comparator);
+        rule.threshold=realNumber(take(args));
+        rule.preWindowNs=number(take(args));
+        rule.postWindowNs=number(take(args));
+        rule.cooldownNs=number(take(args));
+        const auto repeat=number(take(args));
+        if (repeat>1) throw Error("command","CONDITION 重复标志无效");
+        rule.repeat=repeat!=0;
+        if (!args.empty()) rule.historyCapacity=number(take(args));
+        if (rule.historyCapacity==0 || !args.empty())
+            throw Error("command","CONDITION 缓存容量无效");
+        auto found=std::find_if(active_.begin(),active_.end(),
+            [&](const Active &item){return item.tag==tag;});
+        if (found==active_.end()) throw Error("command","找不到指定采集点");
+        string error;
+        if (!found->point->configureCondition(rule,error))
+            throw Error("condition",error);
+        out_.send("{\"type\":\"condition-armed\",\"tag\":"+jsonString(tag)+
+                  ",\"fieldIndex\":"+to_string(rule.fieldIndex)+
+                  ",\"comparator\":"+to_string(static_cast<unsigned>(rule.comparator))+
+                  ",\"threshold\":\""+to_string(rule.threshold)+"\""+
+                  ",\"preWindowNs\":\""+to_string(rule.preWindowNs)+"\""+
+                  ",\"postWindowNs\":\""+to_string(rule.postWindowNs)+"\""+
+                  ",\"cooldownNs\":\""+to_string(rule.cooldownNs)+"\""+
+                  ",\"repeat\":"+(rule.repeat?"true":"false")+
+                  ",\"historyCapacity\":"+to_string(rule.historyCapacity)+"}");
+        next_=monotonicNs()+flushNs;
     }
 
     void arm(string_view args,bool group,string &tag) {
@@ -904,6 +1030,12 @@ class Session {
                 if (string_view(e.code)=="overload" || string_view(e.code)=="identity") throw;
                 target_.check();
                 out_.send(problem("rejected",tag,e));
+            }
+        } else if (!active_.empty() && line.compare(0,10,"CONDITION ")==0) {
+            try { condition(line.substr(10)); }
+            catch (const Error &e) {
+                target_.check();
+                out_.send(problem("condition-rejected",{},e));
             }
         } else if ((!active_.empty() || lastGroup_) && line=="DISARM") {
             disarm({});

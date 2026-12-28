@@ -1166,6 +1166,23 @@ struct PointPanel::Impl : QObject {
     }
     void accept(const QByteArray &frame) {
         const auto obj=QJsonDocument::fromJson(frame).object();
+        const auto type=obj["type"].toString();
+        if (type=="condition-segment") {
+            QString error;
+            quint64 triggerNs=0;
+            bool ok=false;
+            triggerNs=obj["triggerNs"].toString().toULongLong(&ok);
+            if (!ok || !triggerNs || !host->conditionalSegment ||
+                !host->conditionalSegment(frame,triggerNs,error))
+                message("设备条件段未写入 · "+(error.isEmpty()?QString("格式或录制状态无效"):error));
+            return;
+        }
+        if (type=="condition-armed") return;
+        if (type=="condition-rejected" || type=="condition-failed") {
+            const auto messageText=obj["message"].toString("设备条件采集失败");
+            message(messageText);
+            return;
+        }
         quint64 deviceNs=0;
         const auto events=obj["events"].toArray();
         if (!events.isEmpty()) {
@@ -1177,7 +1194,6 @@ struct PointPanel::Impl : QObject {
             }
         }
         if (host->rawEvent) host->rawEvent(frame,deviceNs);
-        const auto type=obj["type"].toString();
         if (conditionalActive && type=="events" && host->conditionalIngest) {
             QString error;
             if (!host->conditionalIngest(frame,error)) {

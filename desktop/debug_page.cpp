@@ -207,6 +207,9 @@ struct DebugPage::Impl : QObject {
         point->conditionalStop=[this](const QString &reason,QString &error) {
             return page->conditionalStop && page->conditionalStop(owner,reason,error);
         };
+        point->conditionalSegment=[this](const QByteArray &payload,quint64 deviceNs,QString &error) {
+            return page->conditionalSegment && page->conditionalSegment(owner,payload,deviceNs,error);
+        };
         point->rawConfig=[this](const QByteArray &payload) {
             if (page->rawConfig) page->rawConfig(owner,payload);
         };
