@@ -6,7 +6,10 @@
 #include "watch_chart.h"
 
 #include <algorithm>
+#include <QDesktopServices>
+#include <QFileInfo>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -15,6 +18,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QUrl>
 #include <QVBoxLayout>
 
 namespace monitor {
@@ -33,6 +37,8 @@ struct ReplayDialog::Impl : QObject {
     QLabel *watchSummary=new QLabel;
     QTableWidget *pointTable=new QTableWidget;
     QLabel *pointSummary=new QLabel;
+    QTableWidget *sourceTable=new QTableWidget;
+    QLabel *sourceSummary=new QLabel;
     FrameTimeline *frameTimeline=new FrameTimeline;
     QLabel *frameSummary=new QLabel;
     QLineEdit *time=new QLineEdit;
@@ -40,6 +46,7 @@ struct ReplayDialog::Impl : QObject {
     QPushButton *next=new QPushButton("下一条");
     QPushButton *compare=new QPushButton("双帧对比…");
     std::unique_ptr<PointGroup> compareGroup;
+    qint64 watchCursors[2]={-1,-1};
 
     explicit Impl(ReplayDialog *d,QString p):QObject(d),dialog(d),path(std::move(p)) {
         dialog->setWindowTitle("EmbWave · 离线录制");
@@ -78,6 +85,21 @@ struct ReplayDialog::Impl : QObject {
         pointTable->setAlternatingRowColors(true);
         pointLayout->addWidget(pointTable,1);
         analysisTabs->addTab(pointPage,"采集点事件");
+        auto *sourcePage=new QWidget;
+        auto *sourceLayout=new QVBoxLayout(sourcePage);
+        sourceSummary->setWordWrap(true);
+        sourceLayout->addWidget(sourceSummary);
+        sourceTable->setObjectName("replaySourceTable");
+        sourceTable->setColumnCount(5);
+        sourceTable->setHorizontalHeaderLabels({"采集点","源码文件","行号","指令","本机状态"});
+        sourceTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+        sourceTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        sourceTable->setAlternatingRowColors(true);
+        sourceTable->horizontalHeader()->setStretchLastSection(true);
+        sourceTable->horizontalHeader()->setSectionResizeMode(1,QHeaderView::Stretch);
+        sourceTable->horizontalHeader()->setSectionResizeMode(3,QHeaderView::Stretch);
+        sourceLayout->addWidget(sourceTable,1);
+        analysisTabs->addTab(sourcePage,"源码位置");
         auto *framePage=new QWidget;
         auto *frameLayout=new QVBoxLayout(framePage);
         frameSummary->setWordWrap(true);
@@ -126,8 +148,9 @@ struct ReplayDialog::Impl : QObject {
             const auto sequence=table->item(rows.first().row(),0)->text().toULongLong();
             refresh(sequence);
         });
-        watchChart->selectTime=[this](qint64 us,int) {
+        watchChart->selectTime=[this](qint64 us,int second) {
             if (us<0) return;
+            watchCursors[second?1:0]=us;
             const auto ns=quint64(us)*1000;
             if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
         };
@@ -139,6 +162,16 @@ struct ReplayDialog::Impl : QObject {
                 ns=row->hits.at(lane).front().ns;
             if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
         };
+        connect(sourceTable,&QTableWidget::cellDoubleClicked,this,[this](int row,int) {
+            if (row<0 || row>=sourceTable->rowCount()) return;
+            const auto path=sourceTable->item(row,1)->data(Qt::UserRole).toString();
+            if (!path.isEmpty() && QFileInfo(path).isFile()) {
+                QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+                status->setText("已请求系统打开源码文件："+path);
+            } else {
+                status->setText("本机找不到该源码文件，仍保留设备端路径和行号："+path);
+            }
+        });
         connect(compare,&QPushButton::clicked,this,[this] {
             const auto rows=decoder.frames().window();
             if (!compareGroup || rows.size()<2) return;
@@ -165,6 +198,24 @@ struct ReplayDialog::Impl : QObject {
         const auto &m=source.metadata();
         const auto decoded=decoder.decode(source,m["arch"].toString());
         compareGroup=std::make_unique<PointGroup>(decoder.pointGroup());
+        sourceTable->setRowCount(0);
+        QStringList sourceTags=decoder.sourceSites().keys();
+        std::sort(sourceTags.begin(),sourceTags.end());
+        for (int i=0;i<sourceTags.size();++i) {
+            const auto &tag=sourceTags.at(i);
+            const auto site=decoder.sourceSites().value(tag);
+            sourceTable->insertRow(i);
+            sourceTable->setItem(i,0,new QTableWidgetItem(tag));
+            auto *pathItem=new QTableWidgetItem(site.path);
+            pathItem->setData(Qt::UserRole,site.path);
+            sourceTable->setItem(i,1,pathItem);
+            sourceTable->setItem(i,2,new QTableWidgetItem(site.line?QString::number(site.line):"—"));
+            sourceTable->setItem(i,3,new QTableWidgetItem(site.instruction));
+            sourceTable->setItem(i,4,new QTableWidgetItem(QFileInfo(site.path).isFile()?"本机可用":"仅记录路径"));
+        }
+        sourceSummary->setText(sourceTags.isEmpty()?"录制中没有封存源码位置元数据。":
+            QString("已封存 %1 个采集点源码位置。双击本机存在的文件可请求系统打开，行号需要在编辑器中定位。")
+                .arg(sourceTags.size()));
         metadata->setText(QString("文件   %1\n会话   %2\n架构   %3\n记录块   %4 · 有设备时间 %5")
             .arg(path,m["sessionId"].toString("—"),m["arch"].toString("—"))
             .arg(source.size()).arg(source.timedEntryCount()));
@@ -244,7 +295,7 @@ struct ReplayDialog::Impl : QObject {
         const qint64 endUs=currentNs ? qint64(currentNs/1000) : (useCurrentTime?history.lastUs():0);
         const auto traces=endUs ? history.traces(endUs,10000,800) : QList<WatchTrace>{};
         watchChart->setData(traces,10000);
-        watchChart->setViewport(endUs);
+        watchChart->setViewport(endUs,watchCursors[0],watchCursors[1]);
         watchSummary->setText(QString("文件内 Watch 记录 · 样本 %1 · 速率 %2 Hz · 漏周期 %3 · 变量 %4")
             .arg(history.samples()).arg(history.rate(),0,'f',2).arg(history.missed())
             .arg(history.variables().isEmpty()?QString("—"):[&] {

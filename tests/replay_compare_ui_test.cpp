@@ -47,7 +47,10 @@ int main(int argc,char **argv) {
     RecordingWriter writer;
     CHECK(writer.open(path,QJsonObject{{"arch","x86_64"}},error));
     const QJsonObject pointConfig{{"type","point-config"},{"buildId","build1"},
-        {"command","GROUP build1 A:1:123:16:1:0 B:2:124:20:1:0"}};
+        {"command","GROUP build1 A:1:123:16:1:0 B:2:124:20:1:0"},
+        {"sites",QJsonArray{
+            QJsonObject{{"tag","A"},{"path","/src/rx.cpp"},{"line",42},{"instruction","ldr"}},
+            QJsonObject{{"tag","B"},{"path","/src/alg.cpp"},{"line",88},{"instruction","bl"}}}}};
     const QJsonObject frameConfig{{"type","frame-config"},{"version",1},
         {"buildId","build1"},{"lanes",QJsonArray{
             QJsonObject{{"tag","A"},{"keyId",0},{"qualifierId",-1}},
@@ -82,6 +85,8 @@ int main(int argc,char **argv) {
     CHECK(sawStage && sawVariable);
     ReplayDialog replay(path);
     auto *button=replay.findChild<QPushButton *>("replayFrameCompare");
-    CHECK(button && button->isEnabled());
+    auto *sources=replay.findChild<QTableWidget *>("replaySourceTable");
+    CHECK(button && button->isEnabled() && sources && sources->rowCount()==2 &&
+          sources->item(0,1)->text().contains("/src/rx.cpp"));
     return 0;
 }

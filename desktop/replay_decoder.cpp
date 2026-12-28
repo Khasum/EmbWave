@@ -29,6 +29,7 @@ ReplayDecodeStats ReplayDecoder::decode(const ReplaySource &source,const QString
     pointFieldsReady_.clear();
     pointHistories_.clear();
     pointSites_.clear();
+    sourceSites_.clear();
     pointFieldsCatalog_.clear();
     frameLaneSpecs_.clear();
     frames_=FrameHistory{};
@@ -188,6 +189,7 @@ bool ReplayDecoder::applyConfig(const QJsonObject &object,QString &status) {
     }
     if (type=="point-config") {
         pointSites_.clear();
+        sourceSites_.clear();
         pointFieldsCatalog_.clear();
         QHash<QString,QString> sites;
         if (object.value("sites").isArray()) {
@@ -206,6 +208,7 @@ bool ReplayDecoder::applyConfig(const QJsonObject &object,QString &status) {
                 const auto instruction=site.value("instruction").toString();
                 if (!instruction.isEmpty()) text+="  ·  "+instruction;
                 sites.insert(tag,text);
+                sourceSites_.insert(tag,{path,line,instruction});
             }
         }
         const auto tokens=object.value("command").toString().split(' ',Qt::SkipEmptyParts);

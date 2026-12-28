@@ -67,13 +67,14 @@ int main(int argc,char **argv) {
     auto *details=dialog.findChild<QPlainTextEdit *>();
     auto *tabs=dialog.findChild<QTabWidget *>();
     CHECK(table && table->rowCount()==8 && table->columnCount()==5 && details && tabs);
-    CHECK(tabs->count()==4 && tabs->tabText(1).contains("Watch") && tabs->tabText(2).contains("采集点") &&
-          tabs->tabText(3).contains("连续"));
+    CHECK(tabs->count()==5 && tabs->tabText(1).contains("Watch") && tabs->tabText(2).contains("采集点") &&
+          tabs->tabText(3).contains("源码") && tabs->tabText(4).contains("连续"));
     auto *watch=dialog.findChild<QWidget *>("replayWatchChart");
     auto *points=dialog.findChild<QTableWidget *>("replayPointTable");
     auto *timeline=dialog.findChild<QWidget *>("replayFrameTimeline");
+    auto *sources=dialog.findChild<QTableWidget *>("replaySourceTable");
     auto *compare=dialog.findChild<QPushButton *>("replayFrameCompare");
-    CHECK(watch && points && timeline && compare && !compare->isEnabled() &&
+    CHECK(watch && points && timeline && sources && compare && !compare->isEnabled() &&
           points->columnCount()==7 && points->rowCount()==0);
     dialog.show();
     app.processEvents();

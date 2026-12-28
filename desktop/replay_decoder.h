@@ -36,6 +36,12 @@ struct ReplayEntryState {
     bool hasSystem=false;
 };
 
+struct ReplaySourceSite {
+    QString path;
+    int line=0;
+    QString instruction;
+};
+
 // Replays validation paths without inventing missing acquisition plans. Fast
 // Watch blocks are decoded only after recorded catalog and FAST-plan records
 // have established their schema. Point JSON stays raw until a matching point
@@ -49,6 +55,7 @@ public:
     const FastHistory &fast() const {return fast_;}
     const QHash<QString,PointHistory> &pointHistories() const {return pointHistories_;}
     const QHash<QString,QString> &pointSites() const {return pointSites_;}
+    const QHash<QString,ReplaySourceSite> &sourceSites() const {return sourceSites_;}
     PointGroup pointGroup() const;
     const FrameHistory &frames() const {return frames_;}
     const QStringList &frameTags() const {return frameTags_;}
@@ -72,6 +79,7 @@ private:
     QSet<QString> pointFieldsReady_;
     QHash<QString,PointHistory> pointHistories_;
     QHash<QString,QString> pointSites_;
+    QHash<QString,ReplaySourceSite> sourceSites_;
     QHash<QString,QList<PointField>> pointFieldsCatalog_;
     QList<FrameLaneSpec> frameLaneSpecs_;
     FrameHistory frames_;
