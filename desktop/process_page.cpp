@@ -324,6 +324,7 @@ struct ProcessPage::Impl : QObject {
     QPushButton *copy = new QPushButton("复制"), *pin = new QPushButton("固定");
     QPushButton *copyPath = new QPushButton("复制路径");
     QPushButton *watch = new QPushButton("变量波形");
+    QPushButton *debug = new QPushButton("调试工作区");
     QPushButton *add = new QPushButton("＋ 添加到仪表盘"), *options = new QPushButton("▾");
     QPushButton *allEvents = new QPushButton("全部事件  ›");
     Trend *cpu = new Trend, *rss = new Trend, *threads = new Trend;
@@ -474,6 +475,15 @@ struct ProcessPage::Impl : QObject {
         watch->setObjectName("processWatch");
         watch->setToolTip("观察已授权进程的静态变量 · 只读 · 需要 DWARF 调试信息");
         foot->addWidget(watch);
+        debug->setObjectName("processDebug");
+        debug->setToolTip("打开源码、Watch 与高速示波器 · Ctrl+4");
+        foot->addWidget(debug);
+        connect(debug,&QPushButton::clicked,this,[this] {
+            const int i=model.find(target());
+            if (i<0 || !page->debugProcess || !model.online) return;
+            const auto p=model.rows.at(i);
+            if (!p.exited && !p.uncertain) page->debugProcess(device,p);
+        });
         connect(watch,&QPushButton::clicked,this,[this]{
             const int i=model.find(target());
             if (i<0 || !page->watchProcess || !model.online) return;
@@ -543,12 +553,15 @@ struct ProcessPage::Impl : QObject {
             const auto text=processText(p,model);
             const int source=device;
             QMenu menu(table);
+            auto *inspect=page->debugProcess ? menu.addAction("打开调试工作区") : nullptr;
+            if (inspect) inspect->setEnabled(model.online && !p.exited && !p.uncertain);
             auto *observe=page->watchProcess ? menu.addAction("变量波形…") : nullptr;
             if (observe) observe->setEnabled(model.online && !p.exited && !p.uncertain);
             auto *action=menu.addAction("复制进程信息");
             auto *picked=menu.exec(table->viewport()->mapToGlobal(point));
             if (picked==action) QApplication::clipboard()->setText(text);
             if (observe && picked==observe && page->watchProcess) page->watchProcess(source,p);
+            if (inspect && picked==inspect && page->debugProcess) page->debugProcess(source,p);
         });
     }
 
@@ -603,6 +616,8 @@ struct ProcessPage::Impl : QObject {
         const bool live = i>=0 && model.online && !model.rows.at(i).exited && !model.rows.at(i).uncertain;
         add->setEnabled(live);
         watch->setVisible(bool(page->watchProcess));
+        debug->setVisible(bool(page->debugProcess));
+        debug->setEnabled(live);
         watch->setEnabled(live);
         options->setEnabled(live);
         window->setEnabled(i>=0);

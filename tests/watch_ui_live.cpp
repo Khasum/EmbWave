@@ -135,6 +135,16 @@ int main(int argc,char **argv)
             }
         return false;
     }));
+    stage="open debug workspace from the process detail";
+    CHECK(click(window,"processDebug"));
+    CHECK(wait([&]{
+        auto *vars=visible<QTreeWidget>(window,"debugVars");
+        auto *target=visible<QLabel>(window,"debugIdentity");
+        return vars && target && target->text().endsWith(QString::number(pid)) && vars->topLevelItemCount()>=8;
+    },30000));
+    CHECK(click(window,"debugStop"));
+    CHECK(click(window,"nav1"));
+    CHECK(wait([&]{return name->isVisible() && name->property("pid").toInt()==pid;}));
     stage="Watch window";
     CHECK(click(window,"processWatch"));
     CHECK(wait([&]{return visible<QDialog>(window,"watchDialog");}));

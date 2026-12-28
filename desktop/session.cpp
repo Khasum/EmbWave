@@ -8,6 +8,20 @@
 
 namespace monitor {
 
+bool Session::debugConfig(const ProcessKey &key, SshConfig &out) const {
+    const auto &d=device();
+    if (!d.online || !canSetInterval() || d.bootId.isEmpty() || config_.fingerprint.isEmpty()
+        || std::none_of(d.processes.cbegin(),d.processes.cend(),[&](const Process &p) {
+            return !p.exited && !p.uncertain && p.key()==key;
+        })) return false;
+    out=config_;
+    out.password.detach();
+    out.watchPid=key.pid;
+    out.watchStart=key.started;
+    out.watchBoot=key.bootId;
+    return true;
+}
+
 Session::Session(Profile profile, QObject* parent)
     : QObject(parent), profile_(std::move(profile)), visible_(model_.device()) {
     project();

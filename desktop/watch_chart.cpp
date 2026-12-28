@@ -1,6 +1,7 @@
 #include "watch_chart.h"
 
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
@@ -206,7 +207,29 @@ void WatchChart::setStacked(bool stacked)
 void WatchChart::mouseMoveEvent(QMouseEvent *event)
 {
     mouse_=event->position();
+    if (selectTime && event->buttons() && (event->buttons() & (Qt::LeftButton|Qt::RightButton)))
+        mousePressEvent(event);
     update();
+}
+
+void WatchChart::setViewport(qint64 endUs, qint64 a, qint64 b) {
+    endUs_=endUs;
+    cursors_[0]=a;
+    cursors_[1]=b;
+    update();
+}
+
+void WatchChart::mousePressEvent(QMouseEvent *e) {
+    if (!selectTime || !endUs_) return QWidget::mousePressEvent(e);
+    const Axis axis{QRectF(rect()).adjusted(81,9,-23,-30),endUs_,qint64(windowMs_)*1000};
+    if (axis.rect.contains(e->position()))
+        selectTime(axis.timeAt(e->position().x()),(e->buttons()&Qt::RightButton) || (e->modifiers()&Qt::ShiftModifier));
+}
+
+void WatchChart::wheelEvent(QWheelEvent *event) {
+    if (!zoom || !event->angleDelta().y()) return QWidget::wheelEvent(event);
+    zoom(event->angleDelta().y()>0?-1:1);
+    event->accept();
 }
 
 void WatchChart::leaveEvent(QEvent *)
@@ -241,6 +264,7 @@ void WatchChart::paintEvent(QPaintEvent *)
     Axis axis{QRectF(rect()).adjusted(81,9,-23,-30),0,qint64(windowMs_)*1000};
     for (const auto &t : std::as_const(traces_))
         if (!t.points.isEmpty()) axis.now=std::max(axis.now,t.points.last().us);
+    if (endUs_) axis.now=endUs_;
 
     auto &area=axis.rect;
     auto displayed=traces_;
@@ -341,6 +365,17 @@ void WatchChart::paintEvent(QPaintEvent *)
     for (int i=0;i<count;++i)
         drawTrace(p,start.at(i),displayed.at(i).points.cend(),axis,scales.at(bandOf(i)),ink(i));
 
+    for (int i=0;i<2;++i) {
+        const auto t=cursors_[i];
+        if (t<0 || t<axis.now-axis.span || t>axis.now) continue;
+        const double x=axis.x(t);
+        const QColor c=i?QColor("#ea9f34"):pal.link().color();
+        p.setPen(QPen(c,1.5,Qt::DashLine));
+        p.drawLine(QLineF(x,area.top(),x,area.bottom()));
+        p.fillRect(QRectF(x-9,area.top(),18,18),c);
+        p.setPen(Qt::black);
+        p.drawText(QRectF(x-9,area.top(),18,18),Qt::AlignCenter,i?"B":"A");
+    }
     const auto time=cursorTime(displayed,axis,mouse_);
     if (time<0) return;
     const double x=axis.x(time);

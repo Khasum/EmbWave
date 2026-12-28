@@ -23,7 +23,7 @@ using Clock = std::chrono::steady_clock;
 constexpr uint64_t none = std::numeric_limits<uint64_t>::max();
 constexpr size_t maxVariables = 4096, maxElements = 128;
 [[noreturn]] void invalid() { throw std::runtime_error("ELF 或 DWARF 数据不完整，无法安全解析变量"); }
-[[noreturn]] void limited() { throw std::runtime_error("调试信息超出解析限制，请使用精简的内嵌调试信息"); }
+[[noreturn]] void limited() { throw std::runtime_error("调试信息超出解析限制，请使用精简的调试信息"); }
 
 struct Budget {
     const Clock::time_point deadline = Clock::now() + std::chrono::seconds(3);
@@ -83,65 +83,76 @@ Bytes nameAt(Bytes section, uint64_t offset) {
     return prefix.substr(0, end);
 }
 
-struct Image {
-    std::string info, abbrev, strings, offsets, addresses;
-    std::vector<Elf64_Phdr> loads;
-    explicit Image(int fd) {
+struct Elf {
+    int fd;
+    uint64_t total = 0;
+    size_t remaining = 64 * 1024 * 1024;
+    Elf64_Ehdr h{};
+    std::vector<Elf64_Phdr> programs;
+    std::vector<Elf64_Shdr> sections;
+    std::string names;
+
+    void read(uint64_t offset, uint64_t n, void *to) const {
+        if (offset > total || n > total-offset) invalid();
+        while (n) {
+            const auto amount = pread(fd, to, n, offset);
+            if (amount < 0 && errno == EINTR) continue;
+            if (amount <= 0) invalid();
+            offset += amount;
+            n -= amount;
+            to = static_cast<char *>(to) + amount;
+        }
+    }
+    void load(const Elf64_Shdr &s, std::string &out) {
+        if (s.sh_flags & SHF_COMPRESSED)
+            throw std::runtime_error("请使用未压缩的 DWARF 调试信息（-gz=none）");
+        if (!out.empty() || s.sh_type == SHT_NOBITS) invalid();
+        if (s.sh_size > remaining) limited();
+        remaining -= s.sh_size;
+        out.resize(s.sh_size);
+        read(s.sh_offset, s.sh_size, out.data());
+    }
+
+    explicit Elf(int file) : fd(file) {
         struct stat st{};
         if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0) invalid();
-        const auto total = static_cast<uint64_t>(st.st_size);
-        size_t remaining = 64 * 1024 * 1024;
-        auto read = [&](uint64_t offset, uint64_t n, void *to) {
-            if (offset > total || n > total-offset) invalid();
-            while (n) {
-                const auto amount = pread(fd, to, n, offset);
-                if (amount < 0 && errno == EINTR) continue;
-                if (amount <= 0) invalid();
-                offset += amount;
-                n -= amount;
-                to = static_cast<char *>(to) + amount;
-            }
-        };
-        Elf64_Ehdr h{};
+        total = static_cast<uint64_t>(st.st_size);
         read(0, sizeof h, &h);
         if (std::memcmp(h.e_ident, ELFMAG, SELFMAG) || h.e_ident[EI_CLASS] != ELFCLASS64 ||
             h.e_ident[EI_DATA] != ELFDATA2LSB || (h.e_machine != EM_X86_64 && h.e_machine != EM_AARCH64) ||
             (h.e_type != ET_EXEC && h.e_type != ET_DYN))
             throw std::runtime_error("变量观测需要 Linux x86_64 或 ARM64 小端 ELF 主程序");
         if (h.e_phentsize != sizeof(Elf64_Phdr) || !h.e_phnum || h.e_phnum > 1024) invalid();
-        std::vector<Elf64_Phdr> programs(h.e_phnum);
+        programs.resize(h.e_phnum);
         read(h.e_phoff, programs.size() * sizeof(Elf64_Phdr), programs.data());
+        if (!h.e_shnum) return;
+        if (h.e_shentsize != sizeof(Elf64_Shdr) || h.e_shstrndx >= h.e_shnum) invalid();
+        sections.resize(h.e_shnum);
+        read(h.e_shoff, sections.size() * sizeof(Elf64_Shdr), sections.data());
+        load(sections[h.e_shstrndx], names);
+    }
+};
+
+struct Image {
+    std::string info, abbrev, strings, offsets, addresses;
+    std::vector<Elf64_Phdr> loads;
+    Image(int exeFd, int symbolsFd) {
+        Elf symbols(symbolsFd);
+        auto programs = symbolsFd == exeFd ? std::move(symbols.programs) : Elf(exeFd).programs;
         for (const auto &p : programs)
             if (p.p_type == PT_LOAD && (p.p_flags & PF_R) && !(p.p_flags & PF_X) &&
                 p.p_memsz <= none - p.p_vaddr) loads.push_back(p);
-
-        const char *missing = "主程序缺少内嵌 DWARF 调试信息，请使用 -g 构建并保留未 strip 的 ELF";
-        if (!h.e_shnum) throw std::runtime_error(missing);
-        if (h.e_shentsize != sizeof(Elf64_Shdr) || h.e_shstrndx >= h.e_shnum) invalid();
-        std::vector<Elf64_Shdr> sections(h.e_shnum);
-        read(h.e_shoff, sections.size() * sizeof(Elf64_Shdr), sections.data());
-        auto load = [&](const Elf64_Shdr &s, std::string &out) {
-            if (s.sh_flags & SHF_COMPRESSED)
-                throw std::runtime_error("请使用未压缩的内嵌 DWARF 调试信息（-gz=none）");
-            if (!out.empty() || s.sh_type == SHT_NOBITS) invalid();
-            if (s.sh_size > remaining) limited();
-            remaining -= s.sh_size;
-            out.resize(s.sh_size);
-            read(s.sh_offset, s.sh_size, out.data());
-        };
-        std::string names;
-        load(sections[h.e_shstrndx], names);
-        for (const auto &s : sections) {
-            auto name = nameAt(names, s.sh_name);
-            if (name == ".debug_info") load(s, info);
-            if (name == ".debug_abbrev") load(s, abbrev);
-            if (name == ".debug_str") load(s, strings);
-            if (name == ".debug_str_offsets") load(s, offsets);
-            if (name == ".debug_addr") load(s, addresses);
+        for (const auto &s : symbols.sections) {
+            auto name = nameAt(symbols.names, s.sh_name);
+            if (name == ".debug_info") symbols.load(s, info);
+            if (name == ".debug_abbrev") symbols.load(s, abbrev);
+            if (name == ".debug_str") symbols.load(s, strings);
+            if (name == ".debug_str_offsets") symbols.load(s, offsets);
+            if (name == ".debug_addr") symbols.load(s, addresses);
             if (name == ".zdebug_info")
-                throw std::runtime_error("请使用未压缩的内嵌 DWARF 调试信息（-gz=none）");
+                throw std::runtime_error("请使用未压缩的 DWARF 调试信息（-gz=none）");
         }
-        if (info.empty() || abbrev.empty()) throw std::runtime_error(missing);
+        if (info.empty() || abbrev.empty()) throw std::runtime_error("文件缺少完整的 DWARF 调试信息");
     }
 
     uint64_t available(uint64_t address) const {
@@ -434,9 +445,65 @@ struct Builder {
 };
 } // namespace
 
-Catalog discover(int exeFd) {
+ElfIdentity identifyElf(int fd) {
+    Elf elf(fd);
+    ElfIdentity id;
+    id.machine = elf.h.e_machine;
+    id.type = elf.h.e_type;
+    size_t noteBudget = 1024 * 1024;
+    auto notes = [&](uint64_t pos, uint64_t size) {
+        if (size > noteBudget) limited();
+        noteBudget -= size;
+        std::string bytes(size, '\0');
+        elf.read(pos, size, bytes.data());
+        Cursor c{bytes};
+        while (bytes.size() - c.pos >= 12) {
+            const auto n = c.get(4), len = c.get(4), type = c.get(4);
+            const auto name = c.take((n+3) & ~uint64_t(3)).substr(0,n);
+            const auto desc = c.take((len+3) & ~uint64_t(3)).substr(0,len);
+            if (type != NT_GNU_BUILD_ID || name != Bytes("GNU\0",4)) continue;
+            if (len < 2 || len > 64) invalid();
+            constexpr char digits[] = "0123456789abcdef";
+            std::string hex;
+            for (unsigned char b : desc) {
+                hex += digits[b >> 4];
+                hex += digits[b & 15];
+            }
+            if (!id.buildId.empty() && id.buildId != hex) invalid();
+            id.buildId = std::move(hex);
+        }
+    };
+    for (const auto &s : elf.sections) {
+        const auto name = nameAt(elf.names, s.sh_name);
+        if (name == ".debug_info" || name == ".zdebug_info") id.embedded = true;
+        if (name == ".note.gnu.build-id" && s.sh_type == SHT_NOTE)
+            notes(s.sh_offset, s.sh_size);
+        if (name != ".gnu_debuglink") continue;
+        if (!id.debugLink.empty() || !s.sh_size || s.sh_size > 260) invalid();
+        std::string link;
+        elf.load(s, link);
+        Cursor c{link};
+        const auto file = c.string();
+        if (file.empty() || file == "." || file == ".." || file.find('/') != Bytes::npos ||
+            std::any_of(file.begin(),file.end(),[](unsigned char ch){return ch < 32 || ch == 127;}))
+            throw std::runtime_error("ELF 的 .gnu_debuglink 必须是文件名");
+        id.debugLink = std::string(file);
+        c.pos = (c.pos + 3) & ~size_t(3);
+        id.debugCrc = static_cast<uint32_t>(c.get(4));
+        if (!c.done()) invalid();
+    }
+    // A stripped program can still carry GNU notes in a program header.
+    if (id.buildId.empty())
+        for (const auto &ph : elf.programs)
+            if (ph.p_type == PT_NOTE && ph.p_align <= 4) notes(ph.p_offset, ph.p_filesz);
+    return id;
+}
+
+Catalog discover(int exeFd) { return discover(exeFd,exeFd); }
+
+Catalog discover(int exeFd, int symbolsFd) {
     Budget budget;
-    const Image image(exeFd);
+    const Image image(exeFd, symbolsFd);
     Cursor info{image.info};
     Builder builder;
     while (!info.done() && !builder.full()) {
@@ -458,7 +525,7 @@ Catalog discover(int exeFd) {
         builder.append(unit);
     }
     if (builder.result.variables.empty())
-        throw std::runtime_error("未发现可读静态数值变量。需要内嵌 DWARF 4/5 和固定地址，栈变量、TLS、指针或被优化掉的变量不支持");
+        throw NoStaticVariables("未发现可读静态数值变量。需要 DWARF 4/5 和固定地址，栈变量、TLS、指针或被优化掉的变量不支持");
     if (builder.full() || builder.truncated)
         builder.result.note = "目录已限幅，最多 4096 个数值项，每个数组最多展开前 128 项";
     return std::move(builder.result);

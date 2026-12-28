@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(EmbWaveCollector VERSION 0.2.0 LANGUAGES CXX)
+    project(EmbWaveCollector VERSION 0.3.0 LANGUAGES CXX)
     include(CTest)
 endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -15,8 +15,10 @@ add_compile_options(-Wall -Wextra -Wpedantic)
 add_library(embwave_sampling STATIC system.cpp process.cpp mounts.cpp sampler.cpp encode.cpp)
 target_include_directories(embwave_sampling PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(embwave_sampling PUBLIC EMBWAVE_VERSION="${PROJECT_VERSION}")
-add_executable(embwave-collector main.cpp watch.cpp watch_catalog.cpp watch_launch.cpp)
-target_link_libraries(embwave-collector PRIVATE embwave_sampling)
+find_package(Threads REQUIRED)
+add_executable(embwave-collector main.cpp watch.cpp watch_catalog.cpp watch_launch.cpp
+    watch_symbols.cpp fast_watch.cpp)
+target_link_libraries(embwave-collector PRIVATE embwave_sampling Threads::Threads)
 install(TARGETS embwave-collector RUNTIME DESTINATION bin)
 
 if(BUILD_TESTING)
@@ -50,6 +52,14 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/watch_launch.py"
             $<TARGET_FILE:embwave-collector> $<TARGET_FILE:watch-signals>)
         set_tests_properties(watch_live watch_launch PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+        add_test(NAME fast_watch COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/fast_watch.py"
+            $<TARGET_FILE:embwave-collector> $<TARGET_FILE:watch-signals> --check)
+        set_tests_properties(fast_watch PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        add_test(NAME watch_symbols COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/watch_symbols.py"
+            $<TARGET_FILE:embwave-collector> $<TARGET_FILE:watch-signals>)
+        set_tests_properties(watch_symbols PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
         add_test(NAME collector_live COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/../tests/collector_live.py" $<TARGET_FILE:embwave-collector>)
         set_tests_properties(collector_live PROPERTIES TIMEOUT 20)

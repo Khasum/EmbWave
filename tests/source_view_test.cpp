@@ -1,0 +1,241 @@
+#include "source_index.h"
+#include "source_view.h"
+
+#include <QApplication>
+#include <QComboBox>
+#include <QCryptographicHash>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFile>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QThreadPool>
+#include <QTimer>
+#include <QTreeWidget>
+#include <algorithm>
+#include <atomic>
+
+using namespace monitor;
+#define CHECK(expr) do { if (!(expr)) { qCritical()<<#expr<<"failed at"<<__LINE__; return 1; } } while(false)
+
+namespace {
+
+const QByteArray contents="// frame\nint process(int n) {\n    return n*2;\n}\n";
+const QString path="/work/radar project/src/demo.cpp";
+const QByteArray lines=R"(
+CU: ./src/demo.cpp:
+File name                  Line number    Starting address    View    Stmt
+demo.cpp                         2            0x401000              x
+demo.cpp                         2            0x401004       1      x
+demo.cpp                         2            0x401004       2
+demo.cpp                         3            0x401008              x
+demo.cpp                         -            0x401010
+/usr/include/c++/13/bits/foo.h:
+foo.h                          476            0x401014              x
+foo.h                            -            0x401018
+)";
+const QByteArray units=R"(
+  Compilation Unit @ offset 0:
+ <0><b>: Abbrev Number: 1 (DW_TAG_compile_unit)
+   <11>   DW_AT_name         : (line_strp) (offset: 0): src/demo.cpp
+   <15>   DW_AT_comp_dir     : (line_strp) (offset: 0x12): /work/radar project
+)";
+const QByteArray segment="  LOAD  0x001000  0x00401000   0x00401000  0x000011  0x000020 R E 0x1000";
+const QByteArray assembly=R"(
+0000000000401000 <process(int)>:
+   401000:  push    %rbp
+   401004:  mov     %rsp,%rbp
+   401008:  add     %edi,%edi
+   40100c:  ret
+   401010:  nop
+   401014:  ret
+)";
+
+QByteArray raw()
+{
+    auto hash=QCryptographicHash::hash(contents,QCryptographicHash::Md5);
+    std::reverse(hash.begin(),hash.end());
+    return QByteArray(" The Directory Table (offset 0x22, lines 1, columns 1):\n"
+                      "  Entry Name\n  0 (line_strp) (offset: 0): /work/radar project/src\n\n"
+                      " The File Name Table (offset 0x2e, lines 1, columns 3):\n"
+                      " Entry Dir MD5 Name\n 0  (udata)  0  (data16) 0x")+hash.toHex()+
+           " (line_strp) (offset: 0xb): demo.cpp\n\n";
+}
+
+SourceReply mock(const SourceRequest &r)
+{
+    switch (r.op) {
+    case SourceOp::DecodedLines: return {lines,{}};
+    case SourceOp::RawLines: return {raw(),{}};
+    case SourceOp::Units: return {units,{}};
+    case SourceOp::Segments: return {segment,{}};
+    case SourceOp::Disassembly: return {assembly,{}};
+    case SourceOp::ReadFile:
+        if (r.root=="/target" && r.path=="/target/src/demo.cpp") return {contents,{}};
+        return {{},"wrong root"};
+    case SourceOp::Digest: return {QCryptographicHash::hash(contents,QCryptographicHash::Sha256).toHex(),{}};
+    }
+    return {{},"unexpected operation"};
+}
+
+} // namespace
+
+int main(int argc,char **argv)
+{
+    QApplication app(argc,argv);
+    QTemporaryDir tmp;
+    CHECK(tmp.isValid());
+    QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,tmp.path());
+
+    const auto index=source::parse({lines,assembly,units,raw(),segment});
+    CHECK(index.files.size()==2 && index.firstFile==path);
+    CHECK(index.md5.value(path)==QCryptographicHash::hash(contents,QCryptographicHash::Md5));
+    CHECK(index.code.value(0x40100c).lines.first().number==3);
+    CHECK(index.code.value(0x401010).lines.isEmpty()); // End of sequence.
+    CHECK(index.code.value(0x401004).fileOffset==0x1004);
+    CHECK(!index.code.value(0x401014).fileOffset);
+    CHECK(index.files.value(path).value(2)==QList<quint64>({0x401000,0x401004}));
+    CHECK(source::relative(path,"/work/radar project")=="src/demo.cpp");
+    CHECK(source::relative(path,"/work/radar").isEmpty());
+    CHECK(source::relative("/work/project/../escape","/work/project").isEmpty());
+    CHECK(source::relative("//host/share/file","/").isEmpty());
+    CHECK(source::localPath(tmp.path(),"../demo.cpp").isEmpty());
+    CHECK(source::localPath(tmp.path(),"D:/demo.cpp").isEmpty());
+    CHECK(source::localPath(tmp.path(),"a\\..\\..\\bad").isEmpty());
+    CHECK(source::parse({}).files.isEmpty());
+    // Optional validation against real GNU binutils output for watch_signals.cpp.
+    const QString dumps=qEnvironmentVariable("EMBWAVE_SOURCE_DUMPS");
+    if (!dumps.isEmpty()) {
+        const auto bytes=[&](const QString &file){
+            QFile f(QDir(dumps).filePath(file));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        const auto actual=source::parse({bytes("decoded"),bytes("disassembly"),bytes("units"),
+                                         bytes("raw"),bytes("segments")});
+        CHECK(actual.firstFile.startsWith('/') && actual.firstFile.endsWith("/watch_signals.cpp"));
+        CHECK(actual.files.value(actual.firstFile).size()>6);
+        const int line=actual.files.value(actual.firstFile).firstKey();
+        const auto pc=actual.files.value(actual.firstFile).value(line).first();
+        CHECK(actual.code.contains(pc) && actual.code.value(pc).fileOffset.has_value());
+        CHECK(actual.code.value(pc).lines.contains(source::Line{actual.firstFile,line}));
+        qInfo()<<"GNU binutils"<<actual.firstFile<<line<<pc<<actual.code.value(pc).text;
+    }
+
+    CHECK(QDir(tmp.path()).mkpath("src"));
+    QFile input(tmp.filePath("src/demo.cpp"));
+    CHECK(input.open(QIODevice::WriteOnly));
+    CHECK(input.write(contents)==contents.size());
+    input.close();
+
+    SourceView view;
+    view.resize(850,510);
+    view.show();
+    auto *mapping=view.findChild<QPushButton*>("sourceMapping");
+    auto *code=view.findChild<QPlainTextEdit*>("sourceCode");
+    auto *options=view.findChild<QComboBox*>("sourceCandidates");
+    auto *asmRows=view.findChild<QTreeWidget*>("sourceAssembly");
+    auto *status=view.findChild<QLabel*>("sourceStatus");
+    auto *badge=view.findChild<QLabel*>("sourceVerification");
+    auto *search=view.findChild<QLineEdit*>("sourceSearch");
+    auto *open=view.findChild<QPushButton*>("sourceExternal");
+    auto *reload=view.findChild<QPushButton*>("sourceReload");
+    CHECK(mapping && code && options && asmRows && status && badge && search && open && reload);
+    auto configure=[&](bool ssh){
+        bool ok=false;
+        QTimer::singleShot(0,&view,[&]{
+            auto *dialog=view.findChild<QDialog*>("sourceMappingDialog");
+            if (!dialog) return;
+            dialog->findChild<QComboBox*>("sourceMode")->setCurrentIndex(ssh);
+            dialog->findChild<QLineEdit*>("sourceBuildRoot")->setText("/work/radar project");
+            dialog->findChild<QLineEdit*>("sourceLocalRoot")->setText(tmp.path());
+            dialog->findChild<QLineEdit*>("sourceRemoteRoot")->setText("/target");
+            auto *apply=dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+            ok=apply->isEnabled();
+            if (ok) apply->click();
+            else dialog->reject();
+        });
+        mapping->click();
+        return ok;
+    };
+    view.setTarget("/target/app","/target/app.debug","a100",mock,"device-1");
+    CHECK(QTest::qWaitFor([&]{return mapping->isEnabled();}));
+    CHECK(code->toPlainText().isEmpty() && !open->isEnabled());
+    CHECK(configure(false));
+    CHECK(QTest::qWaitFor([&]{return code->toPlainText()==QString::fromUtf8(contents);}));
+    CHECK(code->isReadOnly() && badge->text().contains("已验证"));
+    CHECK(options->count()==3 && !options->currentData().isValid());
+    view.findChild<QPushButton*>("sourceShowAsm")->click();
+    CHECK(asmRows->topLevelItemCount()==2);
+    asmRows->itemDoubleClicked(asmRows->topLevelItem(0),1);
+    CHECK(asmRows->topLevelItemCount()==6);
+    auto *item=asmRows->topLevelItem(3);
+    CHECK(item->text(1)=="0x100c");
+    asmRows->itemDoubleClicked(item,1);
+    CHECK(code->textCursor().blockNumber()==2);
+    search->setText(":1");
+    QTest::keyClick(search,Qt::Key_Return);
+    CHECK(status->text().contains("无指令映射"));
+    CHECK(input.open(QIODevice::Append));
+    input.write("// updated");
+    input.close();
+    reload->click();
+    CHECK(QTest::qWaitFor([&]{return badge->text().contains("不一致");}));
+    CHECK(!open->isEnabled() && asmRows->topLevelItemCount()==0);
+    CHECK(configure(true));
+    CHECK(QTest::qWaitFor([&]{return badge->text().contains("已验证");}));
+    CHECK(code->toPlainText()==QString::fromUtf8(contents));
+    auto screen=qEnvironmentVariable("EMBWAVE_TEST_SCREENSHOTS");
+    if (!screen.isEmpty()) CHECK(view.grab().save(QDir(screen).filePath("source-view.png")));
+
+    view.setTarget("/target/app",{},"a100",mock,"device-2");
+    CHECK(QTest::qWaitFor([&]{return mapping->isEnabled();}));
+    CHECK(!open->isEnabled() && code->toPlainText().isEmpty());
+    view.setTarget("/target/app",{},"a100",mock,"device-1");
+    CHECK(QTest::qWaitFor([&]{return open->isEnabled();}));
+    CHECK(code->toPlainText()==QString::fromUtf8(contents));
+    // Neither the ELF ID nor agreement between the two source trees is
+    // proof that the compiler consumed this version when a checksum is absent.
+    std::atomic<int> metadataCalls=0;
+    view.setTarget("/target/app","/target/other.debug","aa111111",[&](const SourceRequest &r){
+        if (r.op!=SourceOp::Digest && r.op!=SourceOp::ReadFile) {
+            if (r.buildId=="aa111111") ++metadataCalls;
+        }
+        if (r.op==SourceOp::RawLines) return SourceReply{};
+        return mock(r);
+    },"device-1");
+    CHECK(QTest::qWaitFor([&]{return mapping->isEnabled();}));
+    CHECK(metadataCalls==5);
+    CHECK(configure(false));
+    CHECK(QTest::qWaitFor([&]{return badge->text().contains("本地与远端源码不一致");}));
+    CHECK(!open->isEnabled());
+    CHECK(input.open(QIODevice::WriteOnly|QIODevice::Truncate));
+    CHECK(input.write(contents)==contents.size());
+    input.close();
+    reload->click();
+    CHECK(QTest::qWaitFor([&]{return badge->text().contains("两端一致 · 构建未验证");}));
+    CHECK(open->isEnabled());
+    view.setTarget("/target/app","/target/file.debug","aa222222",[](const SourceRequest &r){
+        if (r.op==SourceOp::Segments) return SourceReply{{},"Build ID 不匹配",true};
+        return mock(r);
+    },"device-1");
+    CHECK(QTest::qWaitFor([&]{return status->text().contains("Build ID");}));
+    CHECK(!open->isEnabled() && !mapping->isEnabled() && code->toPlainText().isEmpty());
+    // Reusing a widget for another connection must not revive an old response.
+    std::atomic<int> calls=0;
+    view.setTarget("/target/old",{},"old",[&](const SourceRequest &r) {
+        ++calls;
+        QThread::msleep(180);
+        return mock(r);
+    });
+    CHECK(QTest::qWaitFor([&]{return calls.load()!=0;}));
+    view.clearTarget();
+    CHECK(QThreadPool::globalInstance()->waitForDone(2000));
+    app.processEvents();
+    CHECK(calls==1 && !mapping->isEnabled() && code->toPlainText().isEmpty());
+    return 0;
+}

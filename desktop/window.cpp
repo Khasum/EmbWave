@@ -3,6 +3,7 @@
 #include "help.h"
 #include "connect_dialog.h"
 #include "health_panel.h"
+#include "debug_page.h"
 #include "widgets.h"
 #include <QApplication>
 #include <QButtonGroup>
@@ -155,6 +156,7 @@ struct Window::Impl : QObject {
     OverviewPage *overview=nullptr;
     ProcessPage *process=nullptr;
     DashboardPage *dashboard=nullptr;
+    DebugPage *debug=nullptr;
     QStackedWidget *pages=new QStackedWidget;
     QButtonGroup *tabs=new QButtonGroup(this);
     QList<QPushButton*> devices;
@@ -267,8 +269,8 @@ struct Window::Impl : QObject {
         main->addWidget(toolbar);
         auto *bar=new QHBoxLayout(toolbar);
         bar->setContentsMargins(6,1,10,1);
-        const QStringList names{"设备总览","进程","仪表盘"};
-        for(int i=0;i<3;++i) {
+        const QStringList names{"设备总览","进程","仪表盘","调试工作区"};
+        for(int i=0;i<names.size();++i) {
             auto *b=choice(names[i],QString("nav%1").arg(i),"nav");
             tabs->addButton(b,i);
             bar->addWidget(b);
@@ -321,7 +323,7 @@ struct Window::Impl : QObject {
             for(auto *s:sessions) if(s->active()) s->stop();
         });
         auto *view=w->menuBar()->addMenu("视图");
-        for(int i=0;i<3;++i) {
+        for(int i=0;i<names.size();++i) {
             auto *a=view->addAction(names[i],this,[this,i]{navigate(i);});
             a->setShortcut(QKeySequence(QString("Ctrl+%1").arg(i+1)));
         }
@@ -410,6 +412,7 @@ struct Window::Impl : QObject {
     }
 
     void resetPages(bool keepDashboard, bool keepProcess) {
+        if (debug) pages->removeWidget(debug);
         if (keepDashboard) pages->removeWidget(dashboard);
         if (keepProcess) pages->removeWidget(process);
         while(pages->count()) delete pages->widget(0);
@@ -418,6 +421,8 @@ struct Window::Impl : QObject {
         pages->addWidget(process);
         if (!keepDashboard) dashboard=new DashboardPage;
         pages->addWidget(dashboard);
+        if (!debug) debug=new DebugPage;
+        pages->addWidget(debug);
         if (!keepDashboard) {
             const auto dir=QFileInfo(settings.fileName()).absoluteDir();
             const auto file=testing ? QString() : dir.filePath(live?"dashboards.json":"dashboards-demo.json");
@@ -447,6 +452,11 @@ struct Window::Impl : QObject {
         process->trackingChanged=dashboard->trackingChanged=[this]{updateTracking();};
         if (live) process->watchProcess=[this](int i,const Process &p) {
             if (live && i>=0 && i<sessions.size()) sessions.at(i)->openWatch(window,p);
+        };
+        if (live) process->debugProcess=[this](int i,const Process &p) {
+            if (!live || i<0 || i>=sessions.size()) return;
+            navigate(3);
+            debug->open(sessions.at(i),p);
         };
         process->addToDashboard=[this](int i,const Process &p){
             process->addMetric(i,p,dashboard->currentWorkspace(),0);
@@ -488,6 +498,7 @@ struct Window::Impl : QObject {
         if (live && !real) for (auto *session:sessions) session->setTracked({});
         if(logDialog) logDialog->hide();
         live=real && !sessions.isEmpty();
+        if (!live && debug) debug->closeSession();
         current=live ? index : 0;
         const QSignalBlocker block(pause);
         pause->setChecked(false);
@@ -752,7 +763,9 @@ struct Window::Impl : QObject {
         remove->setEnabled(!active);
         details->setText(live?(s->profile().address()+"\n"+state):QStringLiteral("演示控制"));
         details->setToolTip(Qt::convertFromPlainText(details->text()));
-        period->setVisible(live && page!=2);
+        period->setVisible(live && page!=2 && page!=3);
+        pause->setVisible(page!=3);
+        indicator->setVisible(page!=3);
         if(live) {
             period->setCurrentIndex(period->findData(s->profile().intervalMs));
             period->setEnabled(s->canSetInterval() && !pause->isChecked());
@@ -772,6 +785,7 @@ struct Window::Impl : QObject {
                     ? QString::number(dev.timing.device.meanMs,'f',1)+" ms" : QStringLiteral("—"))
                 .arg(dev.collectorPid).arg(dev.sampleMs,0,'f',1).arg(dev.sequence);
         if(live && page==2 && !pause->isChecked()) message=online ? cadence+"    |    接收时间近似对齐" : "暂无实时数据";
+        if(page==3) message=live ? "工作区独立采样    |    以工作区内的进程和采样状态为准" : "请连接 SSH 实机后选择调试目标";
         status->setText(QString("%1    |    %2 / %3 台在线    |    %4").arg(live && page==2?"仪表盘":state).arg(online)
                         .arg(displayed.devices.size()).arg(message));
         status->setToolTip(status->text());
@@ -783,6 +797,7 @@ struct Window::Impl : QObject {
         window->setProperty("connectionState",state);
         if(page==0) overview->refresh(displayed,current);
         else if(page==1) process->refresh(displayed,current);
+        else if(page==3) debug->refresh(s);
     }
 };
 

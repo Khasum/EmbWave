@@ -37,6 +37,7 @@ public:
     void setInterval(int ms);
     void setTracked(const QSet<ProcessKey> &keys);
     void openWatch(QWidget *parent,const Process &target);
+    bool debugConfig(const ProcessKey &key, SshConfig &out) const;
     bool active() const { return thread_ || retry_.isActive() || verifying_; }
     bool canSetInterval() const { return !active() || (thread_ && !stopping_ && visible_.online); }
     const Device& device() const { return visible_; }

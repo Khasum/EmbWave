@@ -50,6 +50,7 @@ public:
     std::function<void()> trackingChanged;
     std::function<void(int, const Process &)> addToDashboard;
     std::function<void(int, const Process &)> watchProcess;
+    std::function<void(int, const Process &)> debugProcess;
     std::function<void(int, const Process &, int, int)> addMetric;
 private:
     struct Impl;

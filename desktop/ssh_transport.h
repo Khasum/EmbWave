@@ -18,6 +18,7 @@ struct SshConfig {
     int watchPid = 0;
     qint64 watchStart = 0;
     QString watchBoot;
+    bool watchInfo = false; // Read-only identity and capability preflight.
 };
 
 struct SshCallbacks {

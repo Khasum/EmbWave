@@ -1,4 +1,5 @@
 #include "ssh_transport.h"
+#include "source_transport.h"
 
 #include <libssh2.h>
 #include <libssh2_sftp.h>
@@ -17,6 +18,7 @@
 #include <QScopeGuard>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QThread>
 #include <QUuid>
 #include <QtEndian>
 
@@ -53,7 +55,7 @@ QByteArray launchCommand(const QByteArray& directory, const SshConfig &config) {
         if (config.watchPid<1 || config.watchStart<0 || config.systemOnly ||
             !uuid.match(config.watchBoot).hasMatch())
             fail(SshResult::Fatal, "缺少有效的 Linux 启动标识或进程实例信息");
-        arguments = "--watch " + QByteArray::number(config.watchPid) + ' ' +
+        arguments = (config.watchInfo ? "--watch-info " : "--watch ") + QByteArray::number(config.watchPid) + ' ' +
                     QByteArray::number(config.watchStart) + ' ' + config.watchBoot.toLatin1();
     }
     auto body = QByteArrayLiteral(R"SH(
@@ -482,6 +484,12 @@ class Attempt {
                 check();
                 if (!callbacks_.frame(std::move(frame), arch))
                     fail(SshResult::Fatal, "采集快照校验失败，请检查协议版本和设备身份");
+                if (config_.watchInfo && config_.watchPid) {
+                    running_ = false;
+                    while (receive(input)) if (!input.isEmpty()) fail(SshResult::Fatal, "诊断响应包含多余数据");
+                    if (const int rc = closeChannel()) throw ssh_detail::remoteFailure(rc, diagnostics_, false);
+                    throw SshResult{SshResult::Stopped, {}, {}};
+                }
                 stage_ = config_.watchPid ? QStringLiteral("接收变量波形") : QStringLiteral("接收采集快照");
                 deadline_.setRemainingTime(std::max(6000, config_.intervalMs * 2 + 1000));
             }
@@ -524,6 +532,105 @@ public:
         libssh2_session_free(session_);
     }
 
+    SourceReply source(const SourceRequest &req, const QByteArray *symbols = nullptr) {
+        SourceReply reply;
+        try {
+            if (config_.fingerprint.isEmpty() || req.path.isEmpty() || req.path.contains(QChar(0)))
+                fail(SshResult::Fatal, "缺少经确认的主机或文件路径");
+            connectSocket();
+            authenticate();
+            stage("读取源码与符号", symbols ? 90000 : 20000);
+            auto quote=[](const QString &s) { return "'" + s.toUtf8().replace("'","'\\''") + "'"; };
+            auto exec=[&](const QByteArray &args) {
+                channel_=request([&]{return libssh2_channel_open_session(session_);},"无法打开源码通道");
+                const QByteArray command="export LC_ALL=C DEBUGINFOD_URLS=''; "+args;
+                request([&]{return libssh2_channel_exec(channel_,command.constData());},"无法执行只读映射请求");
+            };
+            qsizetype limit=32*1024*1024;
+            if (symbols) {
+                // Both the hash and the build id are produced locally. Only
+                // install a complete, verified file under a private cache.
+                const QByteArray id=req.path.toLatin1();
+                if (!QRegularExpression("^[0-9a-f]{8,128}$").match(req.path).hasMatch()
+                    || debugBuildId(*symbols)!=req.path)
+                    fail(SshResult::Fatal,"调试文件 Build ID 与运行映像不匹配");
+                const QByteArray hash=QCryptographicHash::hash(*symbols,QCryptographicHash::Sha256).toHex();
+                const QByteArray temp=".staging-"+QUuid::createUuid().toByteArray(QUuid::Id128);
+                exec("umask 077; cd \"$HOME\" || exit 80; "
+                     "for part in .cache embwave symbols; do "
+                     "[ ! -L \"$part\" ] && { [ -d \"$part\" ] || mkdir -m 700 \"$part\"; } && "
+                     "[ \"$(stat -c %u \"$part\")\" = \"$(id -u)\" ] && cd \"$part\" || exit 80; done; "
+                     "t="+temp+"; trap 'rm -f -- \"$t\"' EXIT; printf 'READY\\n'; "
+                     "read -r ok && [ \"$ok\" = PUBLISH ] && [ -f \"$t\" ] && [ ! -L \"$t\" ] && "
+                     "[ \"$(sha256sum < \"$t\" | cut -d' ' -f1)\" = "+hash+" ] && "
+                     "mv -fT -- \"$t\" "+id+".debug || exit 81");
+                QByteArray buf;
+                while (!buf.contains('\n'))
+                    if (!receive(buf) || buf.size()>32) fail(SshResult::Fatal,"无法创建私有调试缓存");
+                if (buf!="READY\n") fail(SshResult::Fatal,"符号缓存响应无效");
+                sftp_=request([&]{return libssh2_sftp_init(session_);},"无法打开 SFTP");
+                const QByteArray path=".cache/embwave/symbols/"+temp;
+                file_=request([&]{return libssh2_sftp_open(sftp_,path.constData(),
+                    LIBSSH2_FXF_WRITE|LIBSSH2_FXF_CREAT|LIBSSH2_FXF_EXCL,0600);},"无法创建调试缓存");
+                for (qsizetype pos=0;pos<symbols->size();) {
+                    const auto n=request([&]{return libssh2_sftp_write(file_,symbols->constData()+pos,
+                        std::min<qsizetype>(65536,symbols->size()-pos));},"无法传输调试文件");
+                    if (!n) waitSocket();
+                    pos+=n;
+                }
+                finishUpload();
+                send("PUBLISH\n");
+            } else {
+                if (!req.path.startsWith('/') || req.path.size()>4096 || req.path.contains('\n'))
+                    fail(SshResult::Fatal,"无效的目标文件路径");
+                QByteArray command="p="+quote(req.path)+"; [ -f \"$p\" ] && [ -r \"$p\" ] || exit 70; ";
+                if (req.op==SourceOp::ReadFile || req.op==SourceOp::Digest) {
+                    if (!req.root.startsWith('/') || req.root.contains(QChar(0)) || req.root.contains('\n'))
+                        fail(SshResult::Fatal,"请明确指定设备端源码根目录");
+                    limit=8*1024*1024;
+                    command+="r=$(realpath -e -- "+quote(req.root)+") && p=$(realpath -e -- \"$p\") || exit 70; "
+                             "case \"$p\" in \"${r%/}/\"*) ;; *) exit 71 ;; esac; "
+                             "[ \"$(stat -c %s -- \"$p\")\" -le 8388608 ] || exit 72; ";
+                    command+=req.op==SourceOp::ReadFile ? "cat -- \"$p\"" : "sha256sum < \"$p\" | cut -d' ' -f1";
+                } else {
+                    // Pin this file description for both the identity check
+                    // and the dump, even if a concurrent build replaces it.
+                    if (!req.buildId.isEmpty()) {
+                        if (!QRegularExpression("\\A[0-9a-f]{8,128}\\z").match(req.buildId).hasMatch())
+                            fail(SshResult::Fatal,"映像 Build ID 无效");
+                        command+="exec 3<\"$p\" || exit 70; p=/proc/self/fd/3; "
+                                 "command -v readelf >/dev/null || exit 127; "
+                                 "id=$(timeout 5 readelf -n -- \"$p\" | awk '/Build ID: /{print $3;exit}'); "
+                                 "[ \"$id\" = "+quote(req.buildId)+" ] || exit 73; ";
+                    }
+                    switch (req.op) {
+                    case SourceOp::DecodedLines: command+="timeout 15 readelf --wide --debug-dump=decodedline";break;
+                    case SourceOp::RawLines: command+="timeout 15 readelf --wide --debug-dump=rawline";break;
+                    case SourceOp::Segments: command+="timeout 15 readelf --wide --program-headers";break;
+                    case SourceOp::Units: command+="timeout 15 readelf --wide --debug-dump=info --dwarf-depth=1";break;
+                    case SourceOp::Disassembly: command+="timeout 15 objdump --no-show-raw-insn -d -l -C";break;
+                    default: fail(SshResult::Fatal,"未知源码请求");
+                    }
+                    command+=" -- \"$p\"";
+                }
+                exec(command);
+            }
+            while (receive(reply.data))
+                if (reply.data.size()>limit) fail(SshResult::Fatal,"文件或映射超过读取上限，请缩小目标");
+            const int rc=closeChannel();
+            reply.stale=rc==73;
+            if (rc) fail(SshResult::Fatal,symbols?"符号缓存写入或校验失败":
+                rc==70?"文件不存在或无读取权限":rc==71?"源码位于所选目录之外":rc==72?"源码超过 8 MiB":
+                rc==73?"文件已更换或 Build ID 不匹配，请重新连接进程":
+                rc==127?"设备缺少 readelf、objdump 或基础文件工具":"设备端文件或映射命令失败");
+            if (req.op==SourceOp::Digest) reply.data=reply.data.trimmed();
+        } catch (const SshResult &r) {
+            reply={ {},r.message,reply.stale };
+        }
+        SshResult result{};
+        try {finish(result);} catch (const SshResult &) {}
+        return reply;
+    }
     SshResult run() {
         try {
             if (config_.host.isEmpty() || !config_.port || config_.user.isEmpty() || !callbacks_.frame)
@@ -552,10 +659,50 @@ public:
 
 } // namespace
 
+namespace {
+SshLibrary &sshLibrary() { static SshLibrary lib; return lib; }
+SourceReply fileRequest(const SshConfig &config, const SourceRequest &req, const QByteArray *file) {
+    if (sshLibrary().status) return {{},"无法初始化 SSH 库"};
+    SshCallbacks cb;
+    cb.cancelled=[] {return QThread::currentThread()->isInterruptionRequested();};
+    return Attempt(config,cb).source(req,file);
+}
+}
+
+SourceReply readSource(const SshConfig &config, const SourceRequest &req) {
+    return fileRequest(config,req,nullptr);
+}
+
+SourceReply cacheSymbols(const SshConfig &config, const QString &id, const QByteArray &bytes) {
+    return fileRequest(config,{SourceOp::DecodedLines,id,{}},&bytes);
+}
+
+QString debugBuildId(QByteArrayView bytes) {
+    if (bytes.size()<64 || !bytes.startsWith("\177ELF\2\1")) return {};
+    auto u16=[&](qsizetype p) { return qFromLittleEndian<quint16>(bytes.data()+p); };
+    auto u32=[&](qsizetype p) { return qFromLittleEndian<quint32>(bytes.data()+p); };
+    auto u64=[&](qsizetype p) { return qFromLittleEndian<quint64>(bytes.data()+p); };
+    const quint64 size=bytes.size(),table=u64(40);
+    if (u16(58)!=64 || table>=size || u16(60)>(size-table)/64) return {};
+    for (quint64 i=0;i<u16(60);++i) {
+        const quint64 section=table+64*i;
+        if (u32(section+4)!=7) continue; // SHT_NOTE
+        quint64 pos=u64(section+24),n=u64(section+32);
+        if (pos>size || n>size-pos) return {};
+        for (const quint64 end=pos+n; end-pos>=12;) {
+            const quint64 name=u32(pos),len=u32(pos+4),type=u32(pos+8);
+            const quint64 step=12+((name+3)&~3ULL)+((len+3)&~3ULL);
+            if (step>end-pos) break;
+            if (type==3 && name==4 && len>=4 && len<=64 && bytes.sliced(pos+12,4)==QByteArrayView("GNU\0",4))
+                return QString::fromLatin1(bytes.sliced(pos+16,len).toByteArray().toHex());
+            pos+=step;
+        }
+    }
+    return {};
+}
 SshResult runSsh(const SshConfig& config, const SshCallbacks& callbacks) {
     // Construct exactly once even when multiple device workers start together.
-    static const SshLibrary library;
-    if (library.status) return {SshResult::Fatal, "SSH 库初始化失败", {}};
+    if (sshLibrary().status) return {SshResult::Fatal, "SSH 库初始化失败", {}};
     return Attempt(config, callbacks).run();
 }
 

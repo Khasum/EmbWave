@@ -102,8 +102,9 @@ def running(pid):
 def measure(reader, pid):
     variables = event(reader, "catalog")["variables"]
     index = {v["name"]: i for i, v in enumerate(variables)}
-    check(all(v["type"] and v.keys() == {"name", "type", "integer"} for v in variables),
-          "catalog must only expose variable names and types")
+    check(all(v["type"] and v.keys() == {"name", "type", "integer", "size", "kind"}
+              and v["kind"] in {"i", "u", "f", "b"} and v["size"] in {1, 2, 4, 8}
+              for v in variables), "catalog exposes names and scalar types only, never addresses")
     check(variables[index["sensor::serial"]]["integer"] is True and
           variables[index["wave_sine"]]["integer"] is False, "numeric precision metadata")
 

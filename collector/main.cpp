@@ -1,6 +1,7 @@
 #include "sampler.h"
 #include "watch.h"
 #include "watch_launch.h"
+#include "watch_symbols.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -38,9 +39,12 @@ constexpr char help[] =
     "Usage: embwave-collector [--format jsonl|protobuf] [--count N] [--interval-ms N]\n"
     "                         [--managed] [--system-only]\n"
     "       embwave-collector --watch PID START_TICKS BOOT_ID\n"
+    "       embwave-collector --watch-info PID START_TICKS BOOT_ID\n"
     "       embwave-collector --watch-run PROGRAM [ARG ...]\n"
     "  --watch-run: local opt-in, let same-UID Watch clients observe this child only.\n"
-    "  Watch: managed read-only stream of length-prefixed JSON. SET REV MS [ID ...]\n"
+    "  Watch: managed read-only stream. SET REV MS [ID ...] yields JSON.\n"
+    "  FAST REV US COUNT CPU [ID ...] yields EWF1 batches. 0 COUNT: continuous.\n"
+    "  CPU -1: inherit affinity. US 100..1000000. No IDs: stop sampling.\n"
     "  Default: one JSON line. --count 0 runs until stopped or output closes.\n"
     "  Interval: 500..5000 ms (default 1000). The first sample establishes baselines.\n"
     "  --managed: exit on stdin EOF, STOP, or 15 s without a PING line.\n"
@@ -98,9 +102,10 @@ class Control {
                 if (line_ == "STOP") return false;
                 if (line_ == "PING") expires_ = monotonicNs() + lease;
                 else if (watch_) {
-                    if (line_.compare(0,4,"SET ")!=0)
-                        throw watch::Error("command","变量观察只接受 SET、PING 和 STOP");
-                    watch_->select(std::string_view(line_).substr(4));
+                    const bool fast = line_.compare(0,5,"FAST ")==0;
+                    if (!fast && line_.compare(0,4,"SET ")!=0)
+                        throw watch::Error("command","变量观察只接受 SET、FAST、PING 和 STOP");
+                    watch_->select(std::string_view(line_).substr(fast ? 5 : 4),fast);
                 } else if (line_.compare(0, 5, "PATHS") == 0)
                     paths_ = parsePaths(std::string_view(line_).substr(5));
                 else throw std::runtime_error("invalid control command");
@@ -127,15 +132,17 @@ public:
             if (expires_ && now >= expires_) throw std::runtime_error("heartbeat timeout");
             if (now >= deadline) return true;
             pollfd fds[]{{output_, short(writable ? POLLOUT : 0), 0},
-                         {expires_ ? input_ : -1, POLLIN, 0}};
+                         {expires_ ? input_ : -1, POLLIN, 0},
+                         {watch_ && !writable ? watch_->readyFd() : -1, POLLIN, 0}};
             const auto end = expires_ ? std::min(deadline, expires_) : deadline;
-            const int ready = poll(fds, 2, static_cast<int>((end - now + 999999) / 1000000));
+            const int ready = poll(fds, 3, static_cast<int>((end - now + 999999) / 1000000));
             if (ready < 0 && errno != EINTR) throw std::runtime_error("channel poll failed");
             if (ready <= 0) continue;
             if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) return false;
             if (fds[1].revents & (POLLHUP | POLLERR | POLLNVAL)) return false;
             if ((fds[1].revents & POLLIN) && !readCommands()) return false;
             if (!writable && watch_ && watch_->revision()!=initial) return true;
+            if (fds[2].revents & POLLIN) return true;
             if (fds[0].revents & POLLOUT) return true;
         }
         return false;
@@ -201,11 +208,21 @@ int serveWatch(int pid,std::string_view ticks,std::string_view boot,int channel)
 int run(int argc, char** argv) {
     if (argc>=3 && std::string_view(argv[1])=="--watch-run")
         return watch::launch(argv+2,serveWatch,stopping,handleSignals);
-    if (argc==5 && std::string_view(argv[1])=="--watch") {
+    if (argc==5 && (std::string_view(argv[1])=="--watch" || std::string_view(argv[1])=="--watch-info")) {
         if (isatty(STDOUT_FILENO)) throw std::invalid_argument("watch requires a pipe");
         const auto pid=number(argv[2]);
         if (!pid || pid>INT32_MAX) throw std::invalid_argument("invalid PID");
         handleSignals();
+        if (std::string_view(argv[1])=="--watch-info") {
+            Control control(false);
+            Output out;
+            try {
+                return out.send(watch::frame(watch::inspectTarget(int(pid),argv[3],argv[4])),control) ? 0 : 1;
+            } catch (const watch::Error &e) {
+                out.send(watch::failure(e),control);
+                return 1;
+            }
+        }
         const int result=watch::relay(int(pid),argv[3],argv[4],stopping);
         return result<0 ? serveWatch(int(pid),argv[3],argv[4],-1) : result;
     }

@@ -55,6 +55,7 @@ foreach ($arch in 'linux-arm64','linux-x86_64') {
             $elf[4] -ne 2 -or $elf[5] -ne 1 -or [BitConverter]::ToUInt16($elf,18) -ne $machine -or
             !$strings.Contains("embwave-collector $($program.VersionInfo.FileVersion)`0") -or
             !$strings.Contains('--managed') -or !$strings.Contains("--watch"+[char]0) -or
+            !$strings.Contains('--watch-info') -or !$strings.Contains('EWF1') -or
             !$strings.Contains('--watch-run') -or !$strings.Contains('process_diagnostics') -or
             !$strings.Contains('monotonic_raw_ns')) { throw "Wrong architecture or incompatible collector in $source" }
     $folder = Join-Path $dest "collectors\$arch"

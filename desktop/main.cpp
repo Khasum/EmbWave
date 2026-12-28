@@ -17,9 +17,10 @@ int checkPackage(monitor::Window &window)
     if (QApplication::platformName() != "windows") return 2;
 #endif
     auto *pages = window.findChild<QStackedWidget *>("pages");
-    for (int i=0; i<3; ++i) {
+    if (!pages || pages->count()!=4) return 3;
+    for (int i=0; i<pages->count(); ++i) {
         auto *button = window.findChild<QPushButton *>(QString("nav%1").arg(i));
-        if (!button || !pages) return 3;
+        if (!button) return 3;
         button->click();
         if (pages->currentIndex()!=i || window.grab().isNull()) return 3;
     }

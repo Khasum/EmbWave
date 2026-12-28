@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(EmbWave VERSION 0.2.0 LANGUAGES CXX)
-set(EMBWAVE_MILESTONE "M9")
+project(EmbWave VERSION 0.3.0 LANGUAGES CXX)
+set(EMBWAVE_MILESTONE "M10")
 include(CTest)
 
 option(EMBWAVE_BUILD_DESKTOP "Build the Qt desktop monitor" ${WIN32})
@@ -66,6 +66,10 @@ add_library(monitor_ui STATIC
     desktop/trend.cpp
     desktop/watch_chart.cpp
     desktop/watch_dialog.cpp
+    desktop/debug_page.cpp
+    desktop/fast_history.cpp
+    desktop/source_view.cpp
+    desktop/source_index.cpp
     desktop/overview.cpp
     desktop/process_page.cpp
     desktop/dashboard_model.cpp
@@ -120,6 +124,16 @@ if(BUILD_TESTING)
     target_link_libraries(demo_test PRIVATE demo_source)
     add_test(NAME demo_source_test COMMAND demo_test)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    add_executable(fast_history_test tests/fast_history_test.cpp)
+    target_link_libraries(fast_history_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME fast_history COMMAND fast_history_test)
+    add_executable(debug_ui_live tests/debug_ui_live.cpp)
+    target_link_libraries(debug_ui_live PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME debug_ui_live COMMAND debug_ui_live -platform offscreen)
+    set_tests_properties(debug_ui_live PROPERTIES TIMEOUT 130 SKIP_RETURN_CODE 77 LABELS integration)
+    add_executable(source_view_test tests/source_view_test.cpp)
+    target_link_libraries(source_view_test PRIVATE monitor_ui Qt6::Test)
+    add_test(NAME source_view COMMAND source_view_test -platform offscreen)
     add_executable(watch_chart_test tests/watch_chart_test.cpp)
     target_link_libraries(watch_chart_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME watch_chart COMMAND watch_chart_test -platform offscreen)
