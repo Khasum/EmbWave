@@ -1,4 +1,5 @@
 #include "point_panel.h"
+#include "condition_spool_dedup.h"
 #include "point_group.h"
 #include "frame_panel.h"
 #include <QTreeWidget>
@@ -282,6 +283,7 @@ struct PointPanel::Impl : QObject {
     ConditionalPointRule pendingDeviceRule;
     ConditionalPointRule activeDeviceRule;
     quint64 spoolCursor=0;
+    ConditionSpoolDedup liveSpoolSegments;
 
     Impl(PointPanel *panel,SourceView *src,QTabWidget *r,QTabWidget *b)
         :host(panel),source(src),right(r),bottom(b) {
@@ -982,6 +984,7 @@ struct PointPanel::Impl : QObject {
         pendingDeviceRule={};
         activeDeviceRule={};
         spoolCursor=0;
+        liveSpoolSegments.clear();
         dropFrames();
         selected.clear();
         pendingQueries.clear();
@@ -1304,8 +1307,14 @@ struct PointPanel::Impl : QObject {
                 message("设备条件 spool 分页响应无效");
                 return;
             }
+            quint64 dropped=0;
+            if (obj.contains("dropped") && !jsonU64(obj["dropped"],dropped)) {
+                message("设备条件 spool 丢弃计数无效");
+                return;
+            }
             quint64 previous=0;
             int accepted=0;
+            int alreadyRecorded=0;
             for (const auto &value:recordsValue.toArray()) {
                 if (!value.isObject()) {
                     message("设备条件 spool 记录格式无效");
@@ -1346,6 +1355,11 @@ struct PointPanel::Impl : QObject {
                     return;
                 }
                 if (ordinal<=spoolCursor) continue;
+                if (liveSpoolSegments.take(payload)) {
+                    spoolCursor=ordinal;
+                    ++alreadyRecorded;
+                    continue;
+                }
                 if (!host->conditionalSegment) {
                     message("当前录制没有条件段写入回调");
                     return;
@@ -1356,17 +1370,25 @@ struct PointPanel::Impl : QObject {
                         (error.isEmpty()?QString("格式或录制状态无效"):error));
                     return;
                 }
+                liveSpoolSegments.remember(payload);
                 spoolCursor=ordinal;
                 ++accepted;
             }
             if (includePayload) {
                 const auto suffix=obj["hasMore"].toBool()?
                     QString("，可从序号 %1 继续").arg(nextOrdinal):QString();
-                message(QString("设备条件 spool 已取回 %1 段%2").arg(accepted).arg(suffix));
+                const auto reused=alreadyRecorded?
+                    QString("，其中 %1 段已由实时通道写入").arg(alreadyRecorded):QString();
+                const auto loss=dropped?
+                    QString("，设备累计丢弃 %1 段").arg(dropped):QString();
+                message(QString("设备条件 spool 已处理 %1 段%2%3%4")
+                    .arg(accepted+alreadyRecorded).arg(reused).arg(loss).arg(suffix));
             } else {
+                const auto loss=dropped?
+                    QString("，设备累计丢弃 %1 段").arg(dropped):QString();
                 message(QString("设备条件 spool 保留 %1 条记录%2")
                     .arg(recordsValue.toArray().size())
-                    .arg(obj["hasMore"].toBool()?QString("，下一页序号 %1").arg(nextOrdinal):QString()));
+                    .arg((obj["hasMore"].toBool()?QString("，下一页序号 %1").arg(nextOrdinal):QString())+loss));
             }
             return;
         }
@@ -1383,6 +1405,7 @@ struct PointPanel::Impl : QObject {
         if (type=="condition-segment") {
             QString error;
             quint64 triggerNs=0;
+            if (liveSpoolSegments.take(frame)) return;
             bool ok=false;
             triggerNs=obj["triggerNs"].toString().toULongLong(&ok);
             if (!ok || !triggerNs || !host->conditionalSegment ||
@@ -1390,6 +1413,8 @@ struct PointPanel::Impl : QObject {
                 if (deviceConditionPending || deviceConditionalActive)
                     stopConditionalCapture("条件段写盘失败");
                 message("设备条件段未写入 · "+(error.isEmpty()?QString("格式或录制状态无效"):error));
+            } else {
+                liveSpoolSegments.remember(frame);
             }
             return;
         }
@@ -1747,6 +1772,7 @@ void PointPanel::setTarget(QString id,QString name) {
 void PointPanel::disconnectTarget() {
     d->build.clear();
     d->spoolCursor=0;
+    d->liveSpoolSegments.clear();
     if (d->channel || !d->group.tracks.empty()) d->failed("原设备连接结束，保留历史。请重新选择进程。");
 }
 } // namespace monitor

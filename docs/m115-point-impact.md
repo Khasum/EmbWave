@@ -101,6 +101,27 @@ build-wsl-m131/collector/condition_capture_benchmark \
 
 该工具用于比较状态机和缓存本身的增量开销，不能代表 Orin 上硬件断点、局部变量还原、SSH 传输或真实业务线程的扰动。要形成设备结论，仍需将真实采集器测量和本节 M11.5 矩阵分开报告。
 
+### SpoolStore 后台落盘基准
+
+`spool_store_benchmark` 单独测量条件段已经离开命中路径后，`SpoolStore::append` 重写有界文件并执行 `fdatasync` 的同步后端成本。它不启动 Perf，也不运行业务程序，结果不能替代 `SpoolWriter` 的队列、线程调度和设备实测。该基准用于确认存储后端的量级，并为队列容量和落盘策略提供输入。
+
+WSL2 上使用 256 字节载荷的短测结果如下。每条记录都会在已有文件基础上重写，因此记录数增加会改变后端成本。数值是单次运行示例，不能外推到 Orin 的闪存或文件系统。
+
+| 记录数 | P50 append | P99 append | 最大值 | 最终文件记录字节 |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 1.55 ms | 1.63 ms | 1.66 ms | 2,240 |
+| 32 | 1.70 ms | 2.35 ms | 3.40 ms | 8,960 |
+| 128 | 1.90 ms | 3.64 ms | 5.13 ms | 35,840 |
+
+复现命令如下。
+
+```bash
+cmake --build build-wsl-m131 --target spool_store_benchmark --parallel
+build-wsl-m131/collector/spool_store_benchmark --records 128 --payload-bytes 256
+```
+
+设备侧 `SpoolWriter` 仍采用独立写线程和有界队列。以上同步 append 时间不叠加到硬件断点命中线程，但会影响后台排空速度。队列溢出或写入失败必须通过 dropped/error 指标诊断，不能把异步写盘视为没有资源成本。
+
 ## 二、双线程高速 TCP 回环
 
 [业务样例](../tests/throughput_probe.cpp)在同一进程的两个线程间经 `127.0.0.1` 每毫秒发送一帧。375,000 字节有效载荷对应 3,000 Mbit/s，另一档为 200,000 字节。两端都执行相同的四个标记位置。A/B 位于发送前后，C/D 位于接收校验前后。发送返回与另一线程接收的先后顺序不固定。延迟从**计划发送**到 D 之后，超过 1 ms 算迟到，发送端误期跳过的帧不补发。

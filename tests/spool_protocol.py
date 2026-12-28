@@ -74,6 +74,9 @@ def main(collector):
             listing = wait_type(reader, "condition-spool-list")
             check(listing["ready"] is True and listing["records"] == [],
                   "empty spool list")
+            for key in ("enqueued", "written", "dropped", "queueDropped",
+                        "writeFailed", "pending", "pendingBytes"):
+                check(listing.get(key) == "0", f"initial spool {key} counter")
 
             reader.stdin.write(b"CONDITION-SPOOL GET\n")
             page = wait_type(reader, "condition-spool-get")

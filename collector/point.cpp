@@ -342,7 +342,11 @@ class SpoolWriter {
     std::thread worker_;
     bool stop_=false;
     bool busy_=false;
+    uint64_t enqueued_=0;
+    uint64_t written_=0;
     uint64_t dropped_=0;
+    uint64_t queueDropped_=0;
+    uint64_t writeFailed_=0;
     string error_;
 
     void run() {
@@ -363,8 +367,9 @@ class SpoolWriter {
                 std::lock_guard lock(mutex_);
                 if (!ok) {
                     ++dropped_;
+                    ++writeFailed_;
                     if (error_.empty()) error_=std::move(error);
-                }
+                } else ++written_;
                 busy_=false;
                 ready_.notify_all();
             }
@@ -406,11 +411,13 @@ public:
         if (pending_.size()>=maxPending || payload.size()>maxPendingBytes-
             std::min(pendingBytes_,maxPendingBytes)) {
             ++dropped_;
+            ++queueDropped_;
             if (error_.empty()) error_="条件 spool 写入队列已满";
             return false;
         }
         pendingBytes_+=payload.size();
         pending_.push_back({timestampNs,std::move(payload)});
+        ++enqueued_;
         ready_.notify_one();
         return true;
     }
@@ -430,13 +437,15 @@ public:
         std::lock_guard lock(mutex_);
         return store_.clear(error);
     }
-    uint64_t dropped() const {
+    struct Stats {
+        uint64_t enqueued=0,written=0,dropped=0,queueDropped=0,writeFailed=0;
+        size_t pending=0,pendingBytes=0;
+        string error;
+    };
+    Stats stats() const {
         std::lock_guard lock(mutex_);
-        return dropped_;
-    }
-    string error() const {
-        std::lock_guard lock(mutex_);
-        return error_;
+        return {enqueued_,written_,dropped_,queueDropped_,writeFailed_,
+                pending_.size(),pendingBytes_,error_};
     }
 };
 
@@ -952,8 +961,15 @@ class Session {
         if (!spool_)
             return ",\"ready\":false,\"message\":"+jsonString(
                 spoolError_.empty()?"条件 spool 未启用":spoolError_);
-        return ",\"ready\":true,\"dropped\":\""+to_string(spool_->dropped())+
-               "\",\"message\":"+jsonString(spool_->error());
+        const auto stats=spool_->stats();
+        return ",\"ready\":true,\"enqueued\":\""+to_string(stats.enqueued)+
+               "\",\"written\":\""+to_string(stats.written)+
+               "\",\"dropped\":\""+to_string(stats.dropped)+
+               "\",\"queueDropped\":\""+to_string(stats.queueDropped)+
+               "\",\"writeFailed\":\""+to_string(stats.writeFailed)+
+               "\",\"pending\":\""+to_string(stats.pending)+
+               "\",\"pendingBytes\":\""+to_string(stats.pendingBytes)+
+               "\",\"message\":"+jsonString(stats.error);
     }
 
     void spoolPage(string_view args,bool includePayload) {
