@@ -48,6 +48,8 @@ Windows Release 非集成 CTest 通过 33/33，其中新增 `capture_window`、`
 
 本轮新增取回去重单测和 spool 落盘基准。Windows Release 非集成 CTest 通过 34/34，WSL2 采集器全量 CTest 通过 20/20，包含 `collector_spool_store_benchmark` 和协议计数校验。WSL2 这次实际短测使用 256 字节载荷，8、32、128 条记录的 `append` P50 分别约为 1.55、1.70、1.90 ms，P99 分别约为 1.63、2.35、3.64 ms。该数据只反映当前 WSL2 文件系统和一次运行，不能作为 Orin 闪存性能结论。
 
+硬件测试配置新增 `collector_spool_protocol_live`，会启动 `point-pipeline`，真实执行 `GROUP`、`CONDITION` 和非空 `LIST/GET`，并核对入队、落盘及丢弃计数。当前 WSL2 因缺少 elfutils/libdw，实测安全跳过，未把跳过结果计为通过。Orin 若具备 libdw、Perf 执行断点权限和对应槽位，可直接运行该测试。
+
 从仓库根目录复现 Windows 核心测试可以使用以下命令。
 
 ```powershell
