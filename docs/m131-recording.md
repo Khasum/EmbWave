@@ -42,8 +42,8 @@ RecordingReader 在打开时顺序验证完整块并建立内存索引。lowerBo
 - DebugPage 的 EWF1 高速 Watch 批次。rawFastBlock 在 GUI 线程上于 FastHistory 校验成功后触发，设备时间取本批次最后一个有效行。
 - PointPanel 的点事件 JSON 和 FrameHistory 配置。rawEvent 在 GUI 线程上于 JSON 解码后触发，事件批次取第一个事件的设备时间，握手和配置帧的时间为 0。
 
-当前可以从桌面端点击开始或停止录制，也可以打开 EWREC1 文件查看原始块、状态、序号和设备时间定位。ReplayDecoder 已复用 LiveModel 和 FastHistory 的校验入口，点 JSON 仍只做结构级保留，不把未经点位计划验证的值显示为有效。查看窗口不会补齐 Gap。下一步是把点事件适配到 PointHistory、把有效快照接入离线设备页和示波器，以及补充断线结束标记。
+当前可以从桌面端点击开始或停止录制，也可以打开 EWREC1 文件查看原始块、状态、序号和设备时间定位。ReplayDecoder 已复用 LiveModel、FastHistory 和 PointHistory 的校验入口，点事件只有在匹配的 `GROUP` 计划、局部变量目录、字段数量、计数器和时间顺序全部通过时才标为有效。查看窗口不会补齐 Gap。下一步是把已验证快照和点历史接入离线设备页、示波器及双帧比较视图，并补充断线结束标记。
 
 ## 验证
 
-Windows Release 下非集成 ctest 为 27/27 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调，replay 测试覆盖顺序游标、混合通道时间索引、Gap 保留、时间定位、Watch 目录和 FAST 配置解码，以及离线窗口渲染。WSL2 的 Linux 采集器回归为 12/12 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。
+Windows Release 下非集成 ctest 为 27/27 通过，recording 测试覆盖正常三块记录、元数据校验、时间索引、尾部截断、载荷 CRC 损坏、未知版本拒绝、异步队列封存、RecordingController 序号和 Session rawFrame 回调，replay 测试覆盖顺序游标、混合通道时间索引、Gap 保留、时间定位、Watch 目录、FAST 配置、点计划、局部变量目录和 PointHistory 事件解码，以及离线窗口渲染。WSL2 的 Linux 采集器回归为 12/12 通过。本阶段尚未在 ARM64 Orin 上运行，Orin 当前 SSH 连接超时。

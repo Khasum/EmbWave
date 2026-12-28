@@ -2,7 +2,10 @@
 
 #include "fast_history.h"
 #include "live_model.h"
+#include "point_history.h"
 #include "replay_source.h"
+#include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 
@@ -12,6 +15,8 @@ struct ReplayDecodeStats {
     int snapshots=0;
     int fastBlocks=0;
     int pointFrames=0;
+    int pointEvents=0;
+    int pointSamples=0;
     int configs=0;
     int gaps=0;
     int invalid=0;
@@ -32,10 +37,18 @@ public:
 
 private:
     bool applyConfig(const QJsonObject &object,QString &status);
+    bool applyPoint(const QJsonObject &object,QString &status);
     ReplayDecodeStats stats_;
     QVector<QString> statuses_;
     LiveModel system_;
     FastHistory fast_;
+    QHash<QString,int> pointEvery_;
+    QHash<QString,int> pointFields_;
+    QHash<QString,quint64> pointOffsets_;
+    QHash<QString,QList<int>> pointSelectedIds_;
+    QSet<QString> pointFieldsReady_;
+    QHash<QString,PointHistory> pointHistories_;
+    QString pointBuildId_;
     QString arch_;
 };
 

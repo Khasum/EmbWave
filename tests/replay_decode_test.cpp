@@ -39,19 +39,32 @@ int main() {
         QJsonObject{{"name","x"},{"type","uint32"},{"kind","u"},{"size",4}}}}};
     const QJsonObject config{{"type","fast-config"},{"revision",1},{"periodUs",1000},
                              {"count",0},{"ids",QJsonArray{0}}};
+    const QJsonObject pointConfig{{"type","point-config"},{"buildId","build1"},
+                                  {"command","GROUP build1 A:1:123:16:2:-"}};
+    const QJsonObject locals{{"type","locals"},{"buildId","build1"},{"offset","16"},
+                             {"fields",QJsonArray{}},{"note",""}};
+    const QJsonObject pointEvents{{"type","events"},{"tag","A"},{"hits","2"},
+                                  {"lost","0"},{"throttle","0"},{"events",QJsonArray{
+                                       QJsonArray{"100",3},QJsonArray{"200",4}}}};
+    const QJsonObject unknownPoint{{"type","events"},{"tag","B"},{"hits","1"},
+                                   {"lost","0"},{"throttle","0"},{"events",QJsonArray{
+                                       QJsonArray{"300",3}}}};
     CHECK(writer.append(RecordingKind::Config,1,0,QJsonDocument(catalog).toJson(QJsonDocument::Compact),error));
     CHECK(writer.append(RecordingKind::Config,2,0,QJsonDocument(config).toJson(QJsonDocument::Compact),error));
-    CHECK(writer.append(RecordingKind::FastEwf,3,100,fastBlock(),error));
-    CHECK(writer.append(RecordingKind::PointJson,4,200,"{\"type\":\"events\"}",error));
-    CHECK(writer.append(RecordingKind::Gap,5,0,"{\"dropped\":\"1\"}",error));
+    CHECK(writer.append(RecordingKind::Config,3,0,QJsonDocument(pointConfig).toJson(QJsonDocument::Compact),error));
+    CHECK(writer.append(RecordingKind::FastEwf,4,100,fastBlock(),error));
+    CHECK(writer.append(RecordingKind::PointJson,5,0,QJsonDocument(locals).toJson(QJsonDocument::Compact),error));
+    CHECK(writer.append(RecordingKind::PointJson,6,200,QJsonDocument(pointEvents).toJson(QJsonDocument::Compact),error));
+    CHECK(writer.append(RecordingKind::PointJson,7,300,QJsonDocument(unknownPoint).toJson(QJsonDocument::Compact),error));
+    CHECK(writer.append(RecordingKind::Gap,8,0,"{\"dropped\":\"1\"}",error));
     CHECK(writer.close(error));
 
     ReplaySource source;
     CHECK(source.open(path,error));
     ReplayDecoder decoder;
     const auto stats=decoder.decode(source);
-    CHECK(stats.configs==2 && stats.fastBlocks==1 && stats.pointFrames==1 && stats.gaps==1);
-    CHECK(stats.invalid==0 && decoder.fast().samples()==1);
-    CHECK(decoder.statusAt(2).contains("有效"));
+    CHECK(stats.configs==3 && stats.fastBlocks==1 && stats.pointFrames==2 && stats.pointEvents==2 && stats.gaps==1);
+    CHECK(stats.invalid==1 && decoder.fast().samples()==1 && !stats.errors.isEmpty());
+    CHECK(decoder.statusAt(3).contains("有效") && decoder.statusAt(5).contains("通过"));
     return 0;
 }
