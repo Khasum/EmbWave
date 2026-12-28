@@ -22,6 +22,10 @@
 #include <system_error>
 #include <thread>
 #include <vector>
+#ifdef EMBWAVE_TCP_POINTS
+#include <future>
+#include <pthread.h>
+#endif
 
 namespace {
 using Ns = std::int64_t;
@@ -115,6 +119,34 @@ Config options(int argc, char **argv) {
 // eight-byte end marker. Only the payload contributes to goodput.
 using Record = std::vector<unsigned char>;
 using Seq = std::uint64_t;
+#ifdef EMBWAVE_TCP_POINTS
+// In this separate test build, even the unobserved baseline executes the
+// same four stores. Resolve their source lines and read the live argument.
+__attribute__((noinline, no_icf)) void txBegin(Seq frame_id) {
+    volatile Seq submitted = frame_id;
+    (void)submitted;
+}
+__attribute__((noinline, no_icf)) void txEnd(Seq frame_id) {
+    volatile Seq sent = frame_id;
+    (void)sent;
+}
+__attribute__((noinline, no_icf)) void rxBegin(Seq frame_id) {
+    volatile Seq received = frame_id;
+    (void)received;
+}
+__attribute__((noinline, no_icf)) void rxEnd(Seq frame_id) {
+    volatile Seq checkedFrame = frame_id;
+    (void)checkedFrame;
+}
+
+void checkpoint(const char *message) {
+    std::cout << message << std::endl;
+    std::string command;
+    if (!std::getline(std::cin, command) || command != "continue")
+        throw std::runtime_error("benchmark interrupted");
+}
+#endif
+
 void sendFrame(int fd, Record &data, Seq seq) {
     std::memcpy(data.data(), &seq, sizeof(seq));
     const Seq marker = ~seq;
@@ -137,12 +169,21 @@ void receive(int fd, Record &data, std::vector<Ns> &arrivals, Seq warmup) {
             if (n <= 0) throw std::runtime_error("truncated frame or receive timeout");
             pos += n;
         }
+#ifndef EMBWAVE_TCP_POINTS
         const Ns arrival = now();
+#endif
         Seq seq, marker;
         std::memcpy(&seq, data.data(), sizeof(seq));
+#ifdef EMBWAVE_TCP_POINTS
+        if (seq >= warmup) rxBegin(seq);
+#endif
         std::memcpy(&marker, data.data() + data.size() - sizeof(marker), sizeof(marker));
         if (seq < next || seq >= warmup + arrivals.size() || marker != ~seq)
             throw std::runtime_error("invalid frame sequence or marker");
+#ifdef EMBWAVE_TCP_POINTS
+        if (seq >= warmup) rxEnd(seq);
+        const Ns arrival = now();
+#endif
         if (seq >= warmup) arrivals[seq - warmup] = arrival;
         next = seq + 1;
     }
@@ -166,15 +207,32 @@ Run measure(const Config &c) {
     run.arrivals.resize(count);
     Record payload(c.rate * 1000 + 2 * sizeof(Seq), 0x5a), input(payload.size());
     std::exception_ptr failure;
+#ifdef EMBWAVE_TCP_POINTS
+    std::promise<void> ready, start, drained, release;
+#endif
     std::thread reader([&] {
+#ifdef EMBWAVE_TCP_POINTS
+        pthread_setname_np(pthread_self(), "ew-tcp-rx");
+        ready.set_value();
+        start.get_future().wait();
+#endif
         try {
             receive(rx.fd, input, run.arrivals, warmup);
         } catch (...) {
             failure = std::current_exception();
             shutdown(rx.fd, SHUT_RDWR);
         }
+#ifdef EMBWAVE_TCP_POINTS
+        drained.set_value();
+        release.get_future().wait();
+#endif
     });
     try {
+#ifdef EMBWAVE_TCP_POINTS
+        ready.get_future().wait();
+        checkpoint("ready");
+        start.set_value();
+#endif
         run.start = now() + 50 * period + warmup * period;
         for (int i = -warmup; i < count; ++i) {
             const Ns due = run.start + i * period;
@@ -184,18 +242,39 @@ Run measure(const Config &c) {
             if (i >= 0) run.releases[i] = released;
             // A producer with one slot has already overwritten this frame.
             // Do not create an artificial catch-up burst after a stall.
-            if (released < due + period) sendFrame(tx.fd, payload, i + warmup);
+            if (released < due + period) {
+#ifdef EMBWAVE_TCP_POINTS
+                if (i >= 0) txBegin(i + warmup);
+#endif
+                sendFrame(tx.fd, payload, i + warmup);
+#ifdef EMBWAVE_TCP_POINTS
+                if (i >= 0) txEnd(i + warmup);
+#endif
+            }
         }
         checked(shutdown(tx.fd, SHUT_WR), "shutdown");
         sleepUntil(run.start + c.seconds * second);
+#ifdef EMBWAVE_TCP_POINTS
+        drained.get_future().wait();
+        run.cpu = now(CLOCK_PROCESS_CPUTIME_ID) - run.cpu;
+        // Keep both TIDs alive until the driver has disabled and drained perf.
+        checkpoint("done");
+        release.set_value();
+#endif
     } catch (...) {
         shutdown(tx.fd, SHUT_RDWR);
+#ifdef EMBWAVE_TCP_POINTS
+        try {start.set_value();} catch (const std::future_error &) {}
+        release.set_value();
+#endif
         reader.join();
         throw;
     }
     reader.join();
     if (failure) std::rethrow_exception(failure);
+#ifndef EMBWAVE_TCP_POINTS
     run.cpu = now(CLOCK_PROCESS_CPUTIME_ID) - run.cpu;
+#endif
     // ru_maxrss can include the launcher's footprint between fork and exec.
     // VmHWM is specific to the current address space, before report buffers.
     std::ifstream status("/proc/self/status");

@@ -19,7 +19,7 @@
 | `x86_64`、`amd64` | `collectors/linux-x86_64/embwave-collector` | `/lib64/ld-linux-x86-64.so.2` |
 | `aarch64`、`arm64` | `collectors/linux-arm64/embwave-collector` | `/lib/ld-linux-aarch64.so.1` |
 
-M11.4 的 x86_64 采集器在 Ubuntu 20.04 构建，ARM64 采集器在 Orin 本机构建。两者均直接需要 `libstdc++.so.6`、`libgcc_s.so.1`、`libpthread.so.0`、`libdl.so.2` 和 `libc.so.6`，ARM64 还直接引用 `ld-linux-aarch64.so.1`。本批次两份 ELF 的最高版本依赖均为 `GLIBC_2.17`、`GLIBCXX_3.4.22`、`CXXABI_1.3.9` 和 `GCC_3.0`。自行编译或更换采集器后需重新核对。
+M11.5 的 x86_64 采集器在 Ubuntu 20.04 构建，ARM64 采集器在 Orin 本机构建。两者均直接需要 `libstdc++.so.6`、`libgcc_s.so.1`、`libpthread.so.0`、`libdl.so.2` 和 `libc.so.6`，ARM64 还直接引用 `ld-linux-aarch64.so.1`。本批次两份 ELF 的最高版本依赖均为 `GLIBC_2.17`、`GLIBCXX_3.4.22`、`CXXABI_1.3.9` 和 `GCC_3.0`。自行编译或更换采集器后需重新核对。
 
 在 Linux 构建机上可用 `readelf -l`、`readelf -d` 和 `readelf --version-info` 检查相应文件。出现运行库错误时应选用与目标根文件系统匹配的构建。musl、32 位 x86、ARMv7、裸机和 RTOS 不在随包支持范围内。板卡名称或 CPU 架构相同也可能使用不同的用户空间。
 
@@ -38,6 +38,8 @@ M11.4 的 x86_64 采集器在 Ubuntu 20.04 构建，ARM64 采集器在 Orin 本�
 - **业务边界。** 不采集 ADC 原始样本或雷达点云，不解析共享内存，不写入目标变量，不支持通过上位机启停业务进程、注入数据或回放。
 
 ## 3. 验收证据与缺口
+
+M11.5 在同一线程的四处指令上进行每点 1、5、10 kHz 的短测。Jetson AGX Orin 和 WSL2 均通过 Windows SSH 接收、帧关联及停止核对。四点各 8 个整数、每点 10 kHz 时，两端均观察到业务超期。实收完整不代表满足时限。此结果只涵盖合成定时负载，另有两线程 TCP 回环短测，未验证真实 CSI、DMA、网卡或外部雷达。
 
 M11.4 在 Windows x64 经 SSH 对 WSL2 x86_64 和 Jetson AGX Orin ARM64 完成单点、多点回归和三线程四点帧关联短测。两端均使用同账户的 PIE 样例。真实业务的指令命中率、时延和长稳需要另外测量。
 

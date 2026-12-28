@@ -4,7 +4,9 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.7.0 · M11.4 同帧跨点关联**　在接收、解析、算法和发送位置选择同一业务键，按设备时间查看各阶段耗时和端到端延迟。点击阶段可定位源码、历史 Watch 和波形，缺测、重复命中和顺序异常会单独标记。支持不同字段名和第二个键。[三线程试用步骤](docs/user-guide.md#46-按帧号查看跨线程阶段耗时) · [实际截图与验证结果](docs/m114-frame-correlation.md)
+**V0.7.1 · M11.5 采集扰动评估**　在 Jetson AGX Orin 和 WSL2 上对照独跑、单点、四点及每点 0、1、4、8 个变量。切换 1、5、10 kHz，查看处理时间、超期、丢失、CPU 和协议流量。另测 375 / 200 MB/s TCP 回环与 Windows SSH 实收。基准只在显式运行时工作。[测试结果与复现](docs/m115-point-impact.md) · [离线交互图表](docs/m115/report.html)（下载后打开） · [指标表](docs/m115/summary.csv)
+
+**M11.4 同帧跨点关联**　在接收、解析、算法和发送位置选择同一业务键，按设备时间查看各阶段耗时和端到端延迟。点击阶段可定位源码、历史 Watch 和波形，缺测、重复命中和顺序异常会单独标记。支持不同字段名和第二个键。[三线程试用步骤](docs/user-guide.md#46-按帧号查看跨线程阶段耗时) · [实际截图与验证结果](docs/m114-frame-correlation.md)
 
 ![Windows 上位机通过 SSH 显示 Orin 三线程四点的单帧时序，选中 C 查看历史快照](docs/m114/orin-frame.png)
 
@@ -34,13 +36,13 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 ## 连接 Linux 设备
 
-1. 启动本地试用目录下的 `dist\EmbWave-0.7.0-M11.4-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
+1. 启动本地试用目录下的 `dist\EmbWave-0.7.1-M11.5-Windows-x64\EmbWave.exe`。首次启动默认展示演示数据，点击左上角 **＋ SSH** 或按 **Ctrl+N**。
 2. 输入 IP 或主机名、端口、用户名及密码或私钥，可指定业务网卡、别名和临时目录。核对首次连接显示的主机指纹。
 3. 看到 **SSH 实机** 和 **在线** 后，第一帧建立基线，第二帧开始显示 CPU 和网速。可在进程页搜索、固定或添加到仪表盘。
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
 5. 网络中断后按配置重连。使用 **连接记录** 查看当前设备的状态变化。点击 **断开连接** 结束单台采集，或从 **设备** 菜单断开全部 SSH 连接。保存的设备配置不含密码和口令，重开应用需主动连接。
 
-通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M11.4 使用版本 0.7.0，系统快照、周期波形和采集点事件分别走独立通道。请勿混用旧版二进制。构建带快照功能的 Linux 采集器需要 elfutils 与 libelf 开发头文件。运行时按需加载设备的 `libdw.so.1`，缺失时仍可采集不带变量的事件。详见[采集器构建说明](collector/README.md)。
+通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M11.5 使用版本 0.7.1，系统快照、周期波形和采集点事件分别走独立通道。请勿混用旧版二进制。构建带快照功能的 Linux 采集器需要 elfutils 与 libelf 开发头文件。运行时按需加载设备的 `libdw.so.1`，缺失时仍可采集不带变量的事件。详见[采集器构建说明](collector/README.md)。
 
 ## 离线演示
 
@@ -88,7 +90,7 @@ ctest --test-dir build --output-on-failure
 
 ```powershell
 .\packaging\stage-mingw.ps1
-.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.7.0-M11.4-Windows-x64.zip
+.\tests\portable_test.ps1 -Zip .\dist\EmbWave-0.7.1-M11.5-Windows-x64.zip
 ```
 
 解压完整目录后按 **F1** 查看使用指南，**帮助 → 第三方组件** 可查依赖和许可材料。解压目录内的 `verify-portable.ps1` 会检查文件清单、完整性和离线启动。另有[可选的 Windows 沙盒验收方法](docs/m8-sandbox.md)。源代码采用 [MIT 许可证](LICENSE)，依赖保留各自的许可。
