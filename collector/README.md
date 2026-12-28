@@ -10,11 +10,11 @@
 
 **M11.1 单点事件。** `--point PID START_TICKS BOOT_ID` 核对主程序映像和线程身份。显式确认后在一个 TID 上启用一个 Perf 硬件执行断点，输出设备单调时间、CPU 和计数。支持每 N 次命中抽样、显式卸载和异常释放。无自动提权，无需 Uprobe。协议和双平台验证见 [M11.1 单点采集](../docs/m111-source-points.md)。
 
-**M13.3 设备侧条件缓存核心。** 采集器在带变量的分组采集点上提供实验性的 `CONDITION TAG FIELD COMPARATOR THRESHOLD PRE_NS POST_NS COOLDOWN_NS REPEAT [CAPACITY]` 指令和 `CONDITION-OFF TAG` 停止指令。设备维护按样本数和字节数双重有界的预触发历史，并输出 `condition-segment` JSON 旁路帧。`FIELD` 是该点已选变量的零基索引，比较器取 1 到 5，时间单位为设备单调时钟纳秒。当前仍保留原始 PointJson，支持能力的桌面端会自动优先发送此指令，旧采集器继续使用兼容路径。无硬件的 `condition_capture_benchmark` 覆盖 1/5/10 kHz、0/1/4/8 字段和 0/1/10/100% 命中率。断线取回和协议层接入仍未实现。条件缓存自身异常会输出 `condition-failed` 并停用旁路，普通点采集继续运行。
+**M13.3 设备侧条件缓存核心。** 采集器在带变量的分组采集点上提供实验性的 `CONDITION TAG FIELD COMPARATOR THRESHOLD PRE_NS POST_NS COOLDOWN_NS REPEAT [CAPACITY]` 指令和 `CONDITION-OFF TAG` 停止指令。设备维护按样本数和字节数双重有界的预触发历史，并输出 `condition-segment` JSON 旁路帧。`FIELD` 是该点已选变量的零基索引，比较器取 1 到 5，时间单位为设备单调时钟纳秒。当前仍保留原始 PointJson，支持能力的桌面端会自动优先发送此指令，旧采集器继续使用兼容路径。无硬件的 `condition_capture_benchmark` 覆盖 1/5/10 kHz、0/1/4/8 字段和 0/1/10/100% 命中率。条件缓存自身异常会输出 `condition-failed` 并停用旁路，普通点采集继续运行。
 
 **M13.4 SpoolStore 核心。** `spool_store.{h,cpp}` 提供与 Point 通道和 Qt 无关的 Linux 条件段落持久化组件。调用方为每个进程实例提供 PID、启动 tick、Boot ID、构建 ID 和会话随机数，组件按身份生成独立文件，写入完整身份头、单调递增序号、设备时间戳、载荷长度及 CRC32。`open` 会恢复并校验已有文件，`append` 对完成的 `condition-segment` 进行有界追加，`read` 支持按序号和字节数分页，`clear` 显式清空。每个文件上限由 `maxBytes` 和 `maxSegments` 同时约束，超限从最早段落淘汰，文件权限固定为 `0600`，目录创建或收紧为 `0700`。CRC、截断、身份和权限错误均返回失败，不会静默使用损坏数据。
 
-该组件是单写者、离线/低频 sidecar 存储，当前 M13.4 不修改 Point 线路，也不在硬件断点命中线程中调用。每次成功追加都会重写临时文件、`fdatasync` 后原子替换，适合后台条件段落落盘，不能直接当作高频实时路径。目录必须由受信任用户提供，当前实现会对目录执行 `chmod 0700`，调用方应避免把 spool 目录放在不受信任的共享路径。无 Qt 单测为 `collector_spool_store`，覆盖权限、CRC 损坏、截断、身份隔离、段数淘汰、列表、分页和 `clear`。
+该组件是单写者、后台 sidecar 存储，当前 M13.4 通过有界队列接入 Point 的条件段输出，不在硬件断点命中线程或 Perf ring 解析的同步路径中执行磁盘写入。每次成功追加都会重写临时文件、`fdatasync` 后原子替换，适合后台条件段落落盘，不能直接当作高频实时路径。采集器控制通道支持 `CONDITION-SPOOL LIST [AFTER LIMIT MAX_BYTES]`、`GET [AFTER LIMIT MAX_BYTES]` 和 `CLEAR`。分页默认 64 条、256 KiB，单次最多 256 条、512 KiB。`LIST` 返回元数据，`GET` 返回的 `payload` 是一个 JSON 字符串，内容是原始 `condition-segment` JSON。目录必须由受信任用户提供，当前实现会对目录执行 `chmod 0700`，调用方应避免把 spool 目录放在不受信任的共享路径。无 Qt 单测为 `collector_spool_store`，协议回归为 `collector_spool_protocol`，覆盖权限、CRC 损坏、截断、身份隔离、段数淘汰、列表、分页、`clear` 和同一采集器生命周期内的 LIST/GET/CLEAR。Spool 文件绑定会话随机数，采集器重启后的历史文件发现与桌面端自动取回仍待后续协议扩展。
 
 **M10 调试工作区。** 增加独立 `--watch-info PID START_TICKS BOOT_ID`、外部调试文件解析和 `FAST` 批量订阅，沿用只读授权边界。协议与复现见 [M10 工作区](../docs/m10-workspace.md) 和 [性能报告](../docs/m10-performance.md)。
 

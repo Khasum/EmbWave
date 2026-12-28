@@ -2,6 +2,7 @@
 #include "condition_capture.h"
 #include "point_snapshot.h"
 #include "sampler.h"
+#include "spool_store.h"
 #include "watch.h"
 
 #if defined(__x86_64__) || defined(__aarch64__)
@@ -29,8 +30,12 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <condition_variable>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <random>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -142,15 +147,15 @@ Task taskInfo(int dir,bool thread) {
 
 struct Target {
     int pid;
-    string ticks,build;
+    string ticks,boot,build;
     File proc,exe,maps;
     struct stat identity{};
     uint16_t machine=0;
 
-    Target(int id,string_view start,string_view boot) : pid(id),ticks(start) {
+    Target(int id,string_view start,string_view bootId) : pid(id),ticks(start),boot(bootId) {
         File host(open("/proc/sys/kernel/random/boot_id",O_RDONLY|O_CLOEXEC));
         char data[64];
-        if (boot.size()!=36 || read(host.fd,data,sizeof(data))!=37 || string_view(data,36)!=boot)
+        if (bootId.size()!=36 || read(host.fd,data,sizeof(data))!=37 || string_view(data,36)!=bootId)
             stale();
         if (getuid()!=geteuid() || getgid()!=getegid()) denied();
         proc.fd=open(("/proc/"+to_string(pid)).c_str(),O_DIRECTORY|O_RDONLY|O_CLOEXEC);
@@ -318,6 +323,125 @@ public:
             throw Error("overload","采集点输出阻塞，已卸载断点。请检查链路或增大抽样间隔。");
     }
 };
+
+// Condition segments are emitted on the normal collector path, but disk I/O
+// must never run in that path.  This single-writer queue keeps the Perf ring
+// drain bounded while the worker performs the durable sidecar update.
+class SpoolWriter {
+    struct Pending {
+        uint64_t timestampNs=0;
+        string payload;
+    };
+    static constexpr size_t maxPending=64;
+    static constexpr size_t maxPendingBytes=8*1024*1024;
+    spool::SpoolStore store_;
+    mutable std::mutex mutex_;
+    mutable std::condition_variable ready_;
+    std::deque<Pending> pending_;
+    size_t pendingBytes_=0;
+    std::thread worker_;
+    bool stop_=false;
+    bool busy_=false;
+    uint64_t dropped_=0;
+    string error_;
+
+    void run() {
+        for (;;) {
+            Pending item;
+            {
+                std::unique_lock lock(mutex_);
+                ready_.wait(lock,[&]{return stop_ || !pending_.empty();});
+                if (pending_.empty() && stop_) break;
+                item=std::move(pending_.front());
+                pending_.pop_front();
+                pendingBytes_-=item.payload.size();
+                busy_=true;
+            }
+            string error;
+            const bool ok=store_.append(item.timestampNs,item.payload,&error);
+            {
+                std::lock_guard lock(mutex_);
+                if (!ok && error_.empty()) error_=std::move(error);
+                busy_=false;
+                ready_.notify_all();
+            }
+        }
+        ready_.notify_all();
+    }
+
+    bool idle(string *error) const {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock,[&]{return pending_.empty() && !busy_;});
+        if (error && !error_.empty()) *error=error_;
+        return true;
+    }
+
+public:
+    explicit SpoolWriter(const spool::Config &config) {
+        string error;
+        if (!store_.open(config,&error))
+            throw std::runtime_error(error.empty()?"无法打开条件 spool":error);
+        worker_=std::thread([this]{run();});
+    }
+    ~SpoolWriter() {
+        {
+            std::lock_guard lock(mutex_);
+            stop_=true;
+            ready_.notify_all();
+        }
+        if (worker_.joinable()) worker_.join();
+    }
+    SpoolWriter(const SpoolWriter&)=delete;
+    SpoolWriter& operator=(const SpoolWriter&)=delete;
+
+    bool enqueue(uint64_t timestampNs,string payload) {
+        std::lock_guard lock(mutex_);
+        if (stop_ || !error_.empty()) {
+            ++dropped_;
+            return false;
+        }
+        if (pending_.size()>=maxPending || payload.size()>maxPendingBytes-
+            std::min(pendingBytes_,maxPendingBytes)) {
+            ++dropped_;
+            if (error_.empty()) error_="条件 spool 写入队列已满";
+            return false;
+        }
+        pendingBytes_+=payload.size();
+        pending_.push_back({timestampNs,std::move(payload)});
+        ready_.notify_one();
+        return true;
+    }
+    bool list(std::vector<spool::Record> &records,string *error) const {
+        if (!idle(error)) return false;
+        std::lock_guard lock(mutex_);
+        return store_.list(records,error);
+    }
+    bool read(uint64_t afterOrdinal,size_t limit,size_t maxBytes,
+              spool::Page &page,string *error) const {
+        if (!idle(error)) return false;
+        std::lock_guard lock(mutex_);
+        return store_.read(afterOrdinal,limit,maxBytes,page,error);
+    }
+    bool clear(string *error) {
+        if (!idle(error)) return false;
+        std::lock_guard lock(mutex_);
+        return store_.clear(error);
+    }
+    uint64_t dropped() const {
+        std::lock_guard lock(mutex_);
+        return dropped_;
+    }
+    string error() const {
+        std::lock_guard lock(mutex_);
+        return error_;
+    }
+};
+
+void sendCondition(Channel &out,SpoolWriter *spool,const ConditionSegment &segment) {
+    const auto payload=encodeConditionSegment(segment);
+    out.send(payload);
+    if (spool) spool->enqueue(segment.lastNs?segment.lastNs:monotonicNs(),payload);
+}
 
 [[noreturn]] void perfFailure() {
     switch(errno) {
@@ -589,6 +713,8 @@ class Point {
     uint64_t nextReport_=0;
     bool armed_=false;
 
+    SpoolWriter *spool_=nullptr;
+
     void check() const {
         target_.check();
         if (taskInfo(thread_.fd,true).start!=start_) threadGone();
@@ -611,10 +737,11 @@ class Point {
         nextReport_=monotonicNs()+idleNs;
     }
 public:
-    Point(const Target &target,const Config &cfg,unsigned budget)
+    Point(const Target &target,const Config &cfg,unsigned budget,SpoolWriter *spool)
         : target_(target),tid_(cfg.tid),start_(cfg.start),tag_(cfg.tag),
           suffix_(cfg.tag.empty()?"":",\"tag\":"+jsonString(cfg.tag)),
-          selection_(cfg.selection),offset_(cfg.offset),pc_(target.address(offset_)),every_(cfg.every) {
+          selection_(cfg.selection),offset_(cfg.offset),pc_(target.address(offset_)),every_(cfg.every),
+          spool_(spool) {
         thread_.fd=target.openThread(tid_);
         if (thread_.fd<0) ioFailure(true);
         check();
@@ -726,7 +853,7 @@ public:
                         conditionValues_[field]:std::nullopt;
                     string conditionError;
                     const auto segment=condition_->push({e.ns,value,eventRow},&conditionError);
-                    if (segment) out.send(encodeConditionSegment(*segment));
+                    if (segment) sendCondition(out,spool_,*segment);
                     if (!conditionError.empty()) {
                         out.send("{\"type\":\"condition-failed\",\"tag\":"+
                                  jsonString(tag_)+",\"message\":"+
@@ -752,7 +879,7 @@ public:
         if (finish) {
             if (condition_) {
                 const auto segment=condition_->finish("用户停止");
-                if (segment) out.send(encodeConditionSegment(*segment));
+                if (segment) sendCondition(out,spool_,*segment);
                 condition_.reset();
                 conditionValues_.clear();
             }
@@ -815,6 +942,77 @@ class Session {
     uint64_t expires_=monotonicNs()+leaseNs,next_=0;
     string input_;
     std::deque<std::pair<uint64_t,Catalogue>> catalogues_;
+    std::unique_ptr<SpoolWriter> spool_;
+    string spoolError_;
+
+    string spoolStatus() const {
+        if (!spool_)
+            return ",\"ready\":false,\"message\":"+jsonString(
+                spoolError_.empty()?"条件 spool 未启用":spoolError_);
+        return ",\"ready\":true,\"dropped\":\""+to_string(spool_->dropped())+
+               "\",\"message\":"+jsonString(spool_->error());
+    }
+
+    void spoolPage(string_view args,bool includePayload) {
+        uint64_t after=0;
+        size_t limit=64,maxBytes=256*1024;
+        if (!args.empty()) {
+            after=number(take(args));
+            limit=static_cast<size_t>(number(take(args)));
+            maxBytes=static_cast<size_t>(number(take(args)));
+            if (!args.empty()) throw Error("command","CONDITION-SPOOL 分页参数过多");
+        }
+        if (!limit || limit>256 || !maxBytes || maxBytes>512*1024)
+            throw Error("command","CONDITION-SPOOL 分页上限超出允许范围");
+        if (!spool_)
+            throw Error("spool",spoolError_.empty()?"条件 spool 未启用":spoolError_);
+        spool::Page page;
+        string error;
+        if (!spool_->read(after,limit,maxBytes,page,&error))
+            throw Error("spool",error);
+        string out="{\"type\":\"condition-spool-"+
+            string(includePayload?"get":"list")+"\",\"afterOrdinal\":\""+
+            to_string(after)+"\",\"nextOrdinal\":\""+
+            to_string(page.nextOrdinal)+"\",\"hasMore\":"+
+            string(page.hasMore?"true":"false")+",\"records\":[";
+        for (const auto &record:page.records) {
+            if (out.back()!='[') out+=',';
+            out+="{\"ordinal\":\""+to_string(record.ordinal)+
+                "\",\"timestampNs\":\""+to_string(record.timestampNs)+
+                "\",\"bytes\":"+to_string(record.payload.size());
+            if (includePayload) out+=",\"payload\":"+jsonString(record.payload);
+            out+='}';
+        }
+        out+="]"+spoolStatus()+"}";
+        out_.send(out);
+        next_=monotonicNs()+idleNs;
+    }
+
+    void spoolClear() {
+        if (!spool_)
+            throw Error("spool",spoolError_.empty()?"条件 spool 未启用":spoolError_);
+        string error;
+        if (!spool_->clear(&error)) throw Error("spool",error);
+        out_.send("{\"type\":\"condition-spool-cleared\""+spoolStatus()+"}");
+        next_=monotonicNs()+idleNs;
+    }
+
+    bool conditionSpool(string_view line) {
+        try {
+            if (line=="CONDITION-SPOOL CLEAR") spoolClear();
+            else if (line=="CONDITION-SPOOL LIST") spoolPage({},false);
+            else if (line.compare(0,21,"CONDITION-SPOOL LIST ")==0)
+                spoolPage(line.substr(21),false);
+            else if (line=="CONDITION-SPOOL GET") spoolPage({},true);
+            else if (line.compare(0,20,"CONDITION-SPOOL GET ")==0)
+                spoolPage(line.substr(20),true);
+            else throw Error("command","无效的 CONDITION-SPOOL 命令");
+        } catch (const Error &e) {
+            target_.check();
+            out_.send(problem("condition-spool-rejected",{},e));
+        }
+        return true;
+    }
 
     void validateBuild(string_view &args) const {
         if (take(args)!=target_.build)
@@ -929,7 +1127,7 @@ class Session {
             [&](const Active &item){return item.tag==tag;});
         if (found==active_.end()) throw Error("command","找不到指定采集点");
         const auto segment=found->point->clearCondition();
-        if (segment) out_.send(encodeConditionSegment(*segment));
+        if (segment) sendCondition(out_,spool_.get(),*segment);
         out_.send("{\"type\":\"condition-disarmed\",\"tag\":"+jsonString(tag)+"}");
         next_=monotonicNs()+flushNs;
     }
@@ -965,7 +1163,7 @@ class Session {
             try {
                 for (const auto &cfg:plan) {
                     tag=cfg.tag;
-                    pending.push_back({tag,std::make_unique<Point>(target_,cfg,bytes)});
+                    pending.push_back({tag,std::make_unique<Point>(target_,cfg,bytes,spool_.get())});
                 }
                 break;
             } catch (const Error &e) {
@@ -1035,6 +1233,10 @@ class Session {
     bool command(string_view line) {
         if (line=="STOP") return false;
         if (line=="PING") expires_=monotonicNs()+leaseNs;
+        else if (line.compare(0,15,"CONDITION-SPOOL")==0 &&
+                 (line.size()==15 || line[15]==' ')) {
+            conditionSpool(line);
+        }
         else if (active_.empty() && line=="LIST") {
             out_.send(target_.list());
             next_=monotonicNs()+idleNs;
@@ -1093,7 +1295,27 @@ class Session {
     }
 public:
     Session(int pid,string_view ticks,string_view boot,Channel &out)
-        : target_(pid,ticks,boot),out_(out) {}
+        : target_(pid,ticks,boot),out_(out) {
+        spool::Config config;
+        if (const auto *dir=std::getenv("EMBWAVE_SPOOL_DIR"); dir && *dir)
+            config.directory=dir;
+        else if (const auto *runtime=std::getenv("XDG_RUNTIME_DIR"); runtime && *runtime)
+            config.directory=string(runtime)+"/embwave";
+        else config.directory="/tmp/embwave-"+to_string(getuid());
+        config.identity.pid=uint64_t(target_.pid);
+        config.identity.startTicks=target_.ticks;
+        config.identity.bootId=target_.boot;
+        config.identity.buildId=target_.build;
+        try {
+            std::random_device random;
+            config.identity.sessionNonce=to_string(monotonicNs())+"-"+
+                to_string(random())+"-"+to_string(random());
+        } catch (...) {
+            config.identity.sessionNonce=to_string(monotonicNs())+"-"+to_string(getpid());
+        }
+        try { spool_=std::make_unique<SpoolWriter>(config); }
+        catch (const std::exception &e) { spoolError_=e.what(); }
+    }
     void run(volatile sig_atomic_t &stopping) {
         command("LIST");
         while (!stopping && out_.flush()) {

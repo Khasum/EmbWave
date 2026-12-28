@@ -22,7 +22,7 @@ target_include_directories(embwave_spool PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 find_package(Threads REQUIRED)
 add_executable(embwave-collector main.cpp watch.cpp watch_catalog.cpp watch_launch.cpp
     watch_symbols.cpp fast_watch.cpp point.cpp point_snapshot.cpp)
-target_link_libraries(embwave-collector PRIVATE embwave_sampling embwave_condition
+target_link_libraries(embwave-collector PRIVATE embwave_sampling embwave_condition embwave_spool
     Threads::Threads ${CMAKE_DL_LIBS})
 # The target only needs libdw at the time it requests local variables.
 find_path(EMBWAVE_DW_INCLUDE_DIR elfutils/libdw.h)
@@ -120,5 +120,9 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/condition_capture_benchmark.py"
             $<TARGET_FILE:condition_capture_benchmark>)
         set_tests_properties(collector_condition_capture_benchmark_json PROPERTIES TIMEOUT 35)
+        add_test(NAME collector_spool_protocol COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/spool_protocol.py"
+            $<TARGET_FILE:embwave-collector>)
+        set_tests_properties(collector_spool_protocol PROPERTIES TIMEOUT 20)
     endif()
 endif()
