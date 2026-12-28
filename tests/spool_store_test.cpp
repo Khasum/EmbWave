@@ -9,6 +9,7 @@
 #include <vector>
 
 using embwave::spool::Config;
+using embwave::spool::Discovery;
 using embwave::spool::Identity;
 using embwave::spool::Page;
 using embwave::spool::SpoolStore;
@@ -109,6 +110,27 @@ int main() {
     CHECK(other.append(400,"other",&error));
     CHECK(other.size()==1 && reopened.size()==2);
     CHECK(modeOf(other.path())==0600);
+
+    std::vector<Discovery> discovered;
+    CHECK(SpoolStore::discover(directory,Identity{123,"456","boot-id","build-id",""},
+                               discovered,&error));
+    CHECK(discovered.size()==2);
+    CHECK(discovered[0].identity.sessionNonce=="session-b" ||
+          discovered[1].identity.sessionNonce=="session-b");
+    for (const auto &item:discovered) {
+        Config recoveredConfig=configuration(directory,item.identity.sessionNonce);
+        SpoolStore recovered;
+        CHECK(recovered.open(recoveredConfig,&error));
+        CHECK(recovered.ready());
+    }
+    discovered.clear();
+    CHECK(SpoolStore::discover(directory,Identity{123,"456","boot-id","build-id","session-a"},
+                               discovered,&error));
+    CHECK(discovered.size()==1 && discovered.front().identity.sessionNonce=="session-a");
+    discovered.clear();
+    CHECK(SpoolStore::discover(directory,Identity{123,"456","other-boot","build-id",""},
+                               discovered,&error));
+    CHECK(discovered.empty());
 
     CHECK(store.clear(&error));
     CHECK(store.size()==0 && store.bytes()==0);

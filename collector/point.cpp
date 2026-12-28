@@ -378,8 +378,15 @@ class SpoolWriter {
     }
 
     bool idle(string *error) const {
-        std::unique_lock lock(mutex_);
-        ready_.wait(lock,[&]{return pending_.empty() && !busy_;});
+        std::lock_guard lock(mutex_);
+        // The Session loop also drains Perf rings. Waiting here would stop
+        // that drain while fdatasync is in progress and can turn a history
+        // request into a real-time ring overflow. Control commands therefore
+        // fail fast and can be retried after pending reaches zero.
+        if (!pending_.empty() || busy_) {
+            if (error) *error="条件 spool 正在后台落盘，请稍后重试";
+            return false;
+        }
         if (error && !error_.empty()) *error=error_;
         return true;
     }

@@ -1,17 +1,21 @@
 #include "spool_store.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fcntl.h>
 #include <limits>
+#include <memory>
 #include <random>
 #include <sstream>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <dirent.h>
 
 namespace embwave::spool {
 namespace {
@@ -97,6 +101,48 @@ bool safeDirectory(const std::string &directory,std::string &error) {
     }
     if (chmod(directory.c_str(),0700)<0) {error="无法设置 spool 目录权限";return false;}
     return true;
+}
+
+bool readExact(int fd,void *buffer,size_t size,off_t offset) {
+    auto *bytes=static_cast<unsigned char *>(buffer);
+    while (size) {
+        const auto n=pread(fd,bytes,size,offset);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return false;
+        bytes+=n;
+        size-=size_t(n);
+        offset+=n;
+    }
+    return true;
+}
+
+bool parseIdentity(const std::string &text,Identity &identity) {
+    std::array<std::string,5> fields;
+    size_t begin=0;
+    for (size_t i=0;i<fields.size();++i) {
+        const auto end=text.find('\n',begin);
+        if (i+1<fields.size() && end==std::string::npos) return false;
+        fields[i]=text.substr(begin,end==std::string::npos?std::string::npos:end-begin);
+        begin=end==std::string::npos?text.size():end+1;
+    }
+    if (begin!=text.size() || fields[0].empty() || fields[1].empty() ||
+        fields[2].empty() || fields[3].empty() || fields[4].empty()) return false;
+    try {
+        size_t end=0;
+        identity.pid=std::stoull(fields[0],&end);
+        if (end!=fields[0].size() || !identity.pid) return false;
+    } catch (...) { return false; }
+    identity.startTicks=std::move(fields[1]);
+    identity.bootId=std::move(fields[2]);
+    identity.buildId=std::move(fields[3]);
+    identity.sessionNonce=std::move(fields[4]);
+    return true;
+}
+
+bool sameInstance(const Identity &wanted,const Identity &found) {
+    return wanted.pid==found.pid && wanted.startTicks==found.startTicks &&
+        wanted.bootId==found.bootId && wanted.buildId==found.buildId &&
+        (wanted.sessionNonce.empty() || wanted.sessionNonce==found.sessionNonce);
 }
 }
 
@@ -302,6 +348,85 @@ bool SpoolStore::clear(std::string *error) {
     if (!rewrite({},error)) return false;
     records_.clear();
     recordBytes_=0;
+    return true;
+}
+
+bool SpoolStore::discover(const std::string &directory,const Identity &identity,
+                          std::vector<Discovery> &results,std::string *error) {
+    results.clear();
+    if (identity.pid==0 || identity.startTicks.empty() || identity.bootId.empty() ||
+        identity.buildId.empty()) {
+        if (error) *error="发现身份不完整";
+        return false;
+    }
+    std::string directoryError;
+    if (!safeDirectory(directory,directoryError)) {
+        if (error) *error=directoryError;
+        return false;
+    }
+    const int fd=::open(directory.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) {
+        if (error) *error="无法打开 spool 目录";
+        return false;
+    }
+    DIR *raw=fdopendir(fd);
+    if (!raw) {
+        close(fd);
+        if (error) *error="无法枚举 spool 目录";
+        return false;
+    }
+    std::unique_ptr<DIR,int(*)(DIR*)> entries(raw,closedir);
+    constexpr std::string_view prefix="condition-";
+    constexpr std::string_view suffix=".ewsp";
+    for (;;) {
+        errno=0;
+        const auto *entry=readdir(entries.get());
+        if (!entry) {
+            if (errno) {
+                if (error) *error="枚举 spool 目录失败";
+                return false;
+            }
+            break;
+        }
+        const std::string name=entry->d_name;
+        if (name.size()<=prefix.size()+suffix.size() ||
+            name.compare(0,prefix.size(),prefix)!=0 ||
+            name.compare(name.size()-suffix.size(),suffix.size(),suffix)!=0)
+            continue;
+        const int file=openat(fd,name.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if (file<0) continue;
+        struct stat info{};
+        const bool regular=fstat(file,&info)==0 && S_ISREG(info.st_mode) &&
+            (info.st_mode&0777)==0600;
+        if (!regular) {close(file);continue;}
+        char fixed[16];
+        if (!readExact(file,fixed,sizeof(fixed),0) ||
+            std::memcmp(fixed,magic,8)!=0) {close(file);continue;}
+        size_t at=8;
+        const std::string header(fixed,sizeof(fixed));
+        uint32_t fileVersion=0,identityLength=0;
+        if (!get32(header,at,fileVersion) || !get32(header,at,identityLength) ||
+            fileVersion!=version || identityLength==0 || identityLength>4096 ||
+            uint64_t(sizeof(fixed))+identityLength>uint64_t(info.st_size)) {
+            close(file);continue;
+        }
+        std::string text(identityLength,'\0');
+        const bool headerOk=readExact(file,text.data(),text.size(),off_t(sizeof(fixed)));
+        close(file);
+        Identity found;
+        if (!headerOk || !parseIdentity(text,found) || !sameInstance(identity,found)) continue;
+        Discovery item;
+        item.identity=std::move(found);
+        item.name=name;
+        item.bytes=uint64_t(info.st_size);
+        item.modifiedNs=uint64_t(info.st_mtim.tv_sec)*1000000000ULL+
+            uint64_t(info.st_mtim.tv_nsec);
+        results.push_back(std::move(item));
+    }
+    std::sort(results.begin(),results.end(),[](const Discovery &a,const Discovery &b) {
+        if (a.modifiedNs!=b.modifiedNs) return a.modifiedNs>b.modifiedNs;
+        return a.name<b.name;
+    });
     return true;
 }
 

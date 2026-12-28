@@ -35,6 +35,16 @@ struct Page {
     size_t bytes=0;
 };
 
+// Header-only result used to locate retained sessions after a collector
+// restart. The caller must still construct a full Identity and call open()
+// before reading payloads. Discovery never trusts a filename as an identity.
+struct Discovery {
+    Identity identity;
+    std::string name;
+    uint64_t bytes=0;
+    uint64_t modifiedNs=0;
+};
+
 // A single-owner, append-only-on-disk spool for completed condition segments.
 // The implementation is deliberately independent of Qt and the Point channel.
 // Each rewrite is bounded by maxBytes and maxSegments, and each file is bound
@@ -54,6 +64,13 @@ public:
     bool read(uint64_t afterOrdinal,size_t limit,size_t maxBytes,Page &page,
               std::string *error=nullptr) const;
     bool clear(std::string *error=nullptr);
+
+    // Find valid spool headers for the same process instance. An empty
+    // sessionNonce matches every session, while a non-empty value matches one
+    // exact collector session. Payload CRCs are checked by open(), not here.
+    static bool discover(const std::string &directory,const Identity &identity,
+                         std::vector<Discovery> &results,
+                         std::string *error=nullptr);
 
     bool ready() const { return ready_; }
     size_t size() const { return records_.size(); }
