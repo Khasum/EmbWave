@@ -11,17 +11,19 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 #include <QTreeWidget>
 #include <array>
+#include <cstdio>
 
 using namespace monitor;
 
 // Run against the dedicated point-frames sample with an explicitly pinned host.
-#define CHECK(e) do { if (!(e)) { qCritical("Failure in %s, line %d",stage,__LINE__); return 1; } } while(false)
+#define CHECK(e) do { if (!(e)) { std::fprintf(stderr,"Failure in %s, line %d\n",stage,__LINE__); qCritical("Failure in %s, line %d",stage,__LINE__); return 1; } } while(false)
 
 namespace {
 template<class Fn>
@@ -202,14 +204,15 @@ int main(int argc,char **argv) {
     stage="render continuous timeline";
     timelineMode->click();
     CHECK(timelineMode->isChecked() && timelineMode->text()=="单帧阶段图");
+    CHECK(!trackMode->isEnabled() && !trackMode->isChecked());
+    QTest::qWait(120);
+    timelineMode->click();
+    CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");
     CHECK(trackMode->isEnabled());
     trackMode->click();
     CHECK(trackMode->isChecked());
     trackMode->click();
     CHECK(!trackMode->isChecked());
-    QTest::qWait(120);
-    timelineMode->click();
-    CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");
     auto rowAt=[&](int i){return stages->topLevelItem(i);};
     auto stamp=[&](int i){return rowAt(i)->data(0,Qt::UserRole).toULongLong();};
     auto reading=[&](const QString &name){
@@ -241,6 +244,27 @@ int main(int argc,char **argv) {
     stage="reconcile all four events, source, scope and Watch";
     const auto id=selectComplete();
     CHECK(id>=18425 && stages->topLevelItemCount()==4);
+    auto *compare=button("frameCompare");
+    CHECK(compare && compare->isEnabled());
+    stage="compare from thread timeline";
+    trackMode->click();
+    CHECK(trackMode->isChecked());
+    CHECK(modal(compare,"frameCompareDialog",[](QDialog *dialog){
+        auto *first=dialog->findChild<QComboBox*>("frameCompareFirst");
+        auto *second=dialog->findChild<QComboBox*>("frameCompareSecond");
+        auto *zero=dialog->findChild<QComboBox*>("frameCompareZero");
+        auto *table=dialog->findChild<QTableWidget*>("frameCompareTable");
+        auto *box=dialog->findChild<QDialogButtonBox*>();
+        auto *close=box?box->button(QDialogButtonBox::Close):nullptr;
+        if (!first || !second || !zero || !table || !close || first->count()<2 ||
+            second->count()<2 || zero->count()<1 || table->rowCount()<5)
+            return false;
+        close->click();
+        return true;
+    }));
+    CHECK(trackMode->isChecked());
+    trackMode->click();
+    CHECK(!trackMode->isChecked());
     quint64 sum=0;
     for (int i=0;i<4;++i) {
         CHECK(clickRow(stages,i));

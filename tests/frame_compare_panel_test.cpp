@@ -7,10 +7,11 @@
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTest>
+#include <cstdio>
 
 using namespace monitor;
 
-#define CHECK(x) do { if (!(x)) { qCritical("frame compare panel assertion at %d",__LINE__); return 1; } } while (false)
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"frame compare panel assertion at %d: %s\n",__LINE__,#x); qCritical("frame compare panel assertion at %d: %s",__LINE__,#x); return 1; } } while (false)
 
 int main(int argc,char **argv) {
     QApplication app(argc,argv);
@@ -35,6 +36,12 @@ int main(int argc,char **argv) {
     CHECK(zero && table && locate && zero->count()==1);
     CHECK(table->rowCount()==2);
     CHECK(table->item(1,3) && table->item(1,3)->text()==QStringLiteral("−1"));
+    quint64 comparedBase=0,comparedOther=0; int comparedZero=-1;
+    dialog.comparisonChanged=[&](quint64 baseId,quint64 otherId,int lane){
+        comparedBase=baseId; comparedOther=otherId; comparedZero=lane;
+    };
+    dialog.syncComparison();
+    CHECK(comparedBase==1 && comparedOther==2 && comparedZero==0);
     quint64 id=0; int lane=-1;
     dialog.locate=[&](quint64 picked,int pickedLane){id=picked;lane=pickedLane;};
     locate->click();

@@ -90,14 +90,15 @@ int main(int argc,char **argv) {
     CHECK(rows.size()==2);
     FrameCompareDialog dialog(nullptr,decoder.pointGroup(),rows,decoder.frameTags());
     auto *table=dialog.findChild<QTableWidget *>("frameCompareTable");
-    CHECK(table && table->rowCount()==4);
-    bool sawStage=false,sawVariable=false;
+    CHECK(table && table->rowCount()==5);
+    bool sawStage=false,sawVariable=false,sawEndToEnd=false;
     for (int i=0;i<table->rowCount();++i) {
         const auto text=table->item(i,0)->text();
         sawStage|=text=="B";
         sawVariable|=text=="A.frame_id";
+        sawEndToEnd|=text.startsWith("端到端") && table->item(i,3)->text().startsWith("+");
     }
-    CHECK(sawStage && sawVariable);
+    CHECK(sawStage && sawVariable && sawEndToEnd);
     ReplayDialog replay(path);
     auto *button=replay.findChild<QPushButton *>("replayFrameCompare");
     auto *sources=replay.findChild<QTableWidget *>("replaySourceTable");

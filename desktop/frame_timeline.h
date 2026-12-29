@@ -21,6 +21,9 @@ public:
     void setTrackLabels(const QStringList &labels);
     void setTrackMode(bool on);
     bool trackMode() const {return trackMode_;}
+    // Highlight the two frames currently being compared. These markers are
+    // presentation-only and are cleared when the comparison dialog closes.
+    void setComparison(quint64 baseId,quint64 otherId);
     std::function<void(int)> picked;
     std::function<void(quint64,int)> framePicked;
 
@@ -43,6 +46,7 @@ private:
     int frameFirst_=0,frameVisible_=0;
     bool trackMode_=false;
     int trackFirst_=0,trackVisible_=0;
+    quint64 compareBase_=0,compareOther_=0;
     QList<QPair<QRectF,int>> targets_;
     QList<QPair<QRectF,QPair<quint64,int>>> frameTargets_;
 };

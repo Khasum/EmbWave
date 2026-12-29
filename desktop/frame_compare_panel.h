@@ -17,6 +17,9 @@ public:
                        const QList<FrameRow> &rows,const QStringList &tags,
                        quint64 first=0,quint64 second=0);
     std::function<void(quint64,int)> locate;
+    // Notify a live timeline whenever the selected comparison pair changes.
+    std::function<void(quint64,quint64,int)> comparisonChanged;
+    void syncComparison();
 
 private:
     const PointGroup &group_;

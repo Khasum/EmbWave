@@ -184,17 +184,15 @@ FrameComparison compareFrames(const QStringList &tags,
     }
     if (zeroLane<0 || zeroLane>=tags.size()) {
         result.issue=FrameCompareIssue::ZeroMissing;
-        return result;
     }
     const auto baseZero=hitState(base,zeroLane);
     const auto otherZero=hitState(other,zeroLane);
-    if (baseZero.kind==HitState::Kind::Ambiguous || otherZero.kind==HitState::Kind::Ambiguous) {
+    if (result.issue==FrameCompareIssue::None &&
+        (baseZero.kind==HitState::Kind::Ambiguous || otherZero.kind==HitState::Kind::Ambiguous)) {
         result.issue=FrameCompareIssue::ZeroAmbiguous;
-        return result;
-    }
-    if (baseZero.kind!=HitState::Kind::Unique || otherZero.kind!=HitState::Kind::Unique) {
+    } else if (result.issue==FrameCompareIssue::None &&
+               (baseZero.kind!=HitState::Kind::Unique || otherZero.kind!=HitState::Kind::Unique)) {
         result.issue=FrameCompareIssue::ZeroMissing;
-        return result;
     }
 
     result.stages.reserve(tags.size());
@@ -206,12 +204,12 @@ FrameComparison compareFrames(const QStringList &tags,
         else if (a.kind==HitState::Kind::Ambiguous) stage.issue=StageCompareIssue::AmbiguousBase;
         else if (b.kind==HitState::Kind::Missing) stage.issue=StageCompareIssue::MissingOther;
         else if (b.kind==HitState::Kind::Ambiguous) stage.issue=StageCompareIssue::AmbiguousOther;
-        if (a.kind==HitState::Kind::Unique) {
+        if (a.kind==HitState::Kind::Unique && baseZero.kind==HitState::Kind::Unique) {
             stage.baseOffsetNs=signedDifference(a.ns,baseZero.ns);
             if (!stage.baseOffsetNs && stage.issue==StageCompareIssue::None)
                 stage.issue=StageCompareIssue::TimestampOverflow;
         }
-        if (b.kind==HitState::Kind::Unique) {
+        if (b.kind==HitState::Kind::Unique && otherZero.kind==HitState::Kind::Unique) {
             stage.otherOffsetNs=signedDifference(b.ns,otherZero.ns);
             if (!stage.otherOffsetNs && stage.issue==StageCompareIssue::None)
                 stage.issue=StageCompareIssue::TimestampOverflow;

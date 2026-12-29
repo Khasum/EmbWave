@@ -323,16 +323,16 @@ struct FramePanel::Impl {
         chart->framePicked=[this](quint64 id,int index){pin(id,index);};
         QObject::connect(timelineMode,&QPushButton::toggled,host,[this](bool on){
             timelineMode->setText(on?"单帧阶段图":"连续时间线");
-            trackMode->setEnabled(on);
-            if (!on && trackMode->isChecked()) {
+            trackMode->setEnabled(!on);
+            if (on && trackMode->isChecked()) {
                 const QSignalBlocker guard(trackMode);
                 trackMode->setChecked(false);
             }
-            chart->setTrackMode(on && trackMode->isChecked());
+            chart->setTrackMode(!on && trackMode->isChecked());
             render();
         });
         QObject::connect(trackMode,&QPushButton::toggled,host,[this](bool on){
-            chart->setTrackMode(timelineMode->isChecked() && on);
+            chart->setTrackMode(!timelineMode->isChecked() && on);
             render();
         });
         QObject::connect(compare,&QPushButton::clicked,host,[this] {
@@ -345,7 +345,12 @@ struct FramePanel::Impl {
             if (!second) for (const auto &row:rows) if (row.id!=first) {second=row.id;break;}
             FrameCompareDialog dialog(host,group,rows,tags,first,second);
             dialog.locate=[this](quint64 id,int lane){pin(id,lane);};
+            dialog.comparisonChanged=[this](quint64 baseId,quint64 otherId,int) {
+                chart->setComparison(baseId,otherId);
+            };
+            dialog.syncComparison();
             dialog.exec();
+            chart->setComparison(0,0);
         });
     }
 
@@ -451,7 +456,7 @@ struct FramePanel::Impl {
                 labels.append(text);
             }
             chart->setTrackLabels(labels);
-            chart->setTrackMode(trackMode->isChecked());
+            chart->setTrackMode(!timelineMode->isChecked() && trackMode->isChecked());
             chart->setFrames(tags,history.window(),held?held:visible,held?lane:-1);
         } else {
             chart->setFrame(tags,row,held?lane:-1);

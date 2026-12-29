@@ -59,6 +59,7 @@ int main(int argc,char **argv) {
     }
     timeline.setFrames(tags,retained,FrameHistory::capacity,1);
     timeline.setTrackMode(true);
+    timeline.setComparison(1,2);
     timeline.update();
     QTest::qWait(20);
     CHECK(!timeline.grab().isNull());

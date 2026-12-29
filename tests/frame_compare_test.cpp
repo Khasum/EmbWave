@@ -57,6 +57,21 @@ int main() {
     CHECK(!missingResult.stages.at(1).otherOffsetNs);
     CHECK(!missingResult.valid());
 
+    auto missingZero=base;
+    missingZero.hits[0].clear();
+    const auto missingZeroResult=compareFrames(tags,missingZero,other,0);
+    CHECK(missingZeroResult.issue==FrameCompareIssue::ZeroMissing);
+    CHECK(missingZeroResult.stages.size()==3);
+    CHECK(missingZeroResult.stages.at(2).durationDeltaNs==30);
+    CHECK(!missingZeroResult.stages.at(1).baseOffsetNs &&
+          missingZeroResult.stages.at(1).otherOffsetNs==150);
+
+    auto ambiguousZero=base;
+    ambiguousZero.hits[0].append({9,1001});
+    const auto ambiguousZeroResult=compareFrames(tags,ambiguousZero,other,0);
+    CHECK(ambiguousZeroResult.issue==FrameCompareIssue::ZeroAmbiguous &&
+          ambiguousZeroResult.stages.size()==3);
+
     auto ambiguous=other;
     ambiguous.hits[0].append({7,2001});
     CHECK(compareFrames(tags,base,ambiguous,0).issue==FrameCompareIssue::ZeroAmbiguous);

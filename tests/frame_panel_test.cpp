@@ -76,12 +76,14 @@ int main(int argc,char **argv) {
     CHECK(send("C",118001) && panel.locate("C",1));
     timelineMode->click();
     CHECK(timelineMode->isChecked() && timelineMode->text()=="单帧阶段图");
+    CHECK(!trackMode->isEnabled() && !trackMode->isChecked());
+    timelineMode->click();
+    CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");
     CHECK(trackMode->isEnabled());
     trackMode->click();
     CHECK(trackMode->isChecked());
     timelineMode->click();
-    CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");
-    CHECK(!trackMode->isEnabled() && !trackMode->isChecked());
+    CHECK(timelineMode->isChecked() && !trackMode->isEnabled() && !trackMode->isChecked());
     CHECK(stages->topLevelItem(2)->data(4,Qt::UserRole).toULongLong()==86000);
     CHECK(send("C",118001));
     panel.refresh(true);

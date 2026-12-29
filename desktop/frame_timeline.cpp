@@ -21,6 +21,12 @@ QColor tint(QColor color,int alpha) {
     color.setAlpha(alpha);
     return color;
 }
+
+QColor comparisonColor(bool base,bool other) {
+    if (base) return QColor("#4ea1ff");
+    if (other) return QColor("#ef9d4c");
+    return {};
+}
 } // namespace
 
 FrameTimeline::FrameTimeline(QWidget *parent) : QWidget(parent) {
@@ -66,6 +72,13 @@ void FrameTimeline::setTrackMode(bool on) {
     if (trackMode_==on) return;
     trackMode_=on;
     trackFirst_=0;
+    update();
+}
+
+void FrameTimeline::setComparison(quint64 baseId,quint64 otherId) {
+    if (compareBase_==baseId && compareOther_==otherId) return;
+    compareBase_=baseId;
+    compareOther_=otherId;
     update();
 }
 
@@ -301,7 +314,13 @@ void FrameTimeline::paintContinuous(QPainter &p) {
         const double y=top+k*rowHeight;
         const QRectF whole(1,y,width()-2,rowHeight);
         const bool active=row.id==selectedId_;
+        const bool compareBase=row.id==compareBase_,compareOther=row.id==compareOther_;
+        const auto marker=comparisonColor(compareBase,compareOther);
         frameTargets_.append({whole,{row.id,0}});
+        if (marker.isValid()) {
+            p.fillRect(whole,tint(marker,28));
+            p.fillRect(QRectF(1,y,3,rowHeight),marker);
+        }
         if (active) {
             p.fillRect(whole,tint(pal.highlight().color(),45));
             p.fillRect(QRectF(1,y,3,rowHeight),pal.highlight().color());
@@ -322,7 +341,8 @@ void FrameTimeline::paintContinuous(QPainter &p) {
             const double bar=std::max(4.0,std::min(14.0,rowHeight-5.0));
             const double ybar=y+(rowHeight-bar)/2;
             const auto color=ink(stage);
-            p.setPen(QPen(color,(active&&selected_==stage)?2.0:1.0));
+            const auto barColor=marker.isValid()?marker:color;
+            p.setPen(QPen(barColor,(active&&selected_==stage)||marker.isValid()?2.0:1.0));
             p.setBrush(tint(color,active&&selected_==stage?170:105));
             if (x2-x1<1) p.drawLine(QPointF(x1,ybar),QPointF(x1,ybar+bar));
             else p.drawRect(QRectF(x1,ybar,x2-x1,bar));
@@ -429,7 +449,8 @@ void FrameTimeline::paintTracks(QPainter &p) {
             const double ybar=y+(rowHeight-bar)/2;
             const bool active=row.id==selectedId_;
             const auto color=ink(stage);
-            p.setPen(QPen(color,active?2.0:1.0));
+            const auto marker=comparisonColor(row.id==compareBase_,row.id==compareOther_);
+            p.setPen(QPen(marker.isValid()?marker:color,marker.isValid()?2.0:(active?2.0:1.0)));
             p.setBrush(tint(color,active?180:105));
             if (x2-x1<1) p.drawLine(QPointF(x1,ybar),QPointF(x1,ybar+bar));
             else p.drawRect(QRectF(x1,ybar,std::max(1.0,x2-x1),bar));
