@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTest>
@@ -101,10 +102,21 @@ int main(int argc,char **argv) {
     CHECK(sawStage && sawVariable && sawEndToEnd);
     ReplayDialog replay(path);
     auto *button=replay.findChild<QPushButton *>("replayFrameCompare");
+    auto *batch=replay.findChild<QPushButton *>("replayBatchAnalysis");
     auto *sources=replay.findChild<QTableWidget *>("replaySourceTable");
-    CHECK(button && button->isEnabled() && sources && sources->rowCount()==2 &&
+    CHECK(button && button->isEnabled() && batch && batch->isEnabled() && sources && sources->rowCount()==2 &&
           sources->item(0,1)->text()==rxPath &&
           sources->item(0,4)->text()=="本机可用");
+    bool batchPassed=false;
+    QTimer::singleShot(0,[&] {
+        auto *panel=replay.findChild<QDialog *>("batchAnalysisDialog");
+        auto *analysis=panel?panel->findChild<QTableWidget *>("batchAnalysisTable"):nullptr;
+        auto *summary=panel?panel->findChild<QLabel *>("batchAnalysisSummary"):nullptr;
+        batchPassed=panel && analysis && analysis->rowCount()==2 && summary && summary->text().contains("端到端");
+        if (panel) panel->accept();
+    });
+    batch->click();
+    CHECK(batchPassed);
     replay.show();
     app.processEvents();
     if (auto *tabs=replay.findChild<QTabWidget *>()) tabs->setCurrentIndex(3);

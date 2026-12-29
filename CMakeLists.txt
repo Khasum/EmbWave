@@ -131,6 +131,8 @@ add_library(monitor_ui STATIC
     desktop/replay_source.cpp
     desktop/replay_decoder.cpp
     desktop/replay_dialog.cpp
+    desktop/batch_analysis.cpp
+    desktop/batch_analysis_dialog.cpp
     desktop/frame_timeline.cpp
     desktop/fast_history.cpp
     desktop/source_view.cpp
@@ -249,6 +251,9 @@ if(BUILD_TESTING)
     add_executable(replay_compare_ui_test tests/replay_compare_ui_test.cpp)
     target_link_libraries(replay_compare_ui_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME replay_compare_ui COMMAND replay_compare_ui_test -platform offscreen)
+    add_executable(batch_analysis_test tests/batch_analysis_test.cpp)
+    target_link_libraries(batch_analysis_test PRIVATE monitor_ui Qt6::Core)
+    add_test(NAME batch_analysis COMMAND batch_analysis_test)
     add_executable(replay_ui_test tests/replay_ui_test.cpp)
     target_link_libraries(replay_ui_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME replay_ui COMMAND replay_ui_test -platform offscreen)

@@ -6,6 +6,8 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 **V0.8.1 · M13.2 条件捕获与异常回看**　在帧关联视图中浏览多帧连续时间线，并任意选择两帧、共同零点、阶段耗时和变量快照进行差分。手动录制写入 EWREC1，活动文件按批次 flush，异常结束后可以回看已完成的前缀。条件捕获支持预触发历史、阈值触发、后窗封存、离线条件窗口和设备侧历史段取回。离线比较会同步高亮连续时间线，Watch、点事件和源码位置保持联动。[M13.1 录制与回放](docs/m131-recording.md) · [M13.2 实现与验收](docs/m132-conditional-capture.md)
 
+**M14.1 批量分析与源码溯源**　离线回放新增批量分析入口，支持业务键和端到端范围筛选、缺测/多重命中/逆序/时延离群筛选，以及端到端和各阶段的最小值、最大值、均值、P50、P95、P99。源码位置页支持按 DWARF 路径自动匹配本机源码、显示摘要状态、列出候选冲突，并读取本机 Git HEAD、分支和工作区修改状态。[M14.1 设计与验收](docs/m141-batch-analysis.md)
+
 **M11.5 采集扰动评估**　在 Jetson AGX Orin 和 WSL2 上对照独跑、单点、四点及每点 0、1、4、8 个变量。切换 1、5、10 kHz，查看处理时间、超期、丢失、CPU 和协议流量。[测试结果与复现](docs/m115-point-impact.md) · [离线交互图表](docs/m115/report.html)（下载后打开）
 
 M11.5 的提交记录由 `point_impact_report` 离线测试校验。它会重新生成 78 组条件的报告，避免原始 JSONL、CSV 和交互图表发生静默偏差。
@@ -34,7 +36,7 @@ M11.5 的提交记录由 `point_impact_report` 离线测试校验。它会重新
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
-**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。M13.1 已接入菜单式手动录制、三条实时数据链路、EWREC 增量写入与活动文件恢复、原始录制查看、基础解码验证、Watch 离线波形、变量显示筛选、A/B 游标、窗口缩放、视窗锁定、区间统计和 P95/P99、按设备时间播放暂停、采集点事件时间联动、frame-config 封存、源码位置元数据、源码行只读预览、连续时间线和离线双帧联动。
+**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。M14.1 已接入多帧批量统计、异常筛选、回放定位、源码自动匹配和 Git 版本状态。M13.1 已接入菜单式手动录制、三条实时数据链路、EWREC 增量写入与活动文件恢复、原始录制查看、基础解码验证、Watch 离线波形、变量显示筛选、A/B 游标、窗口缩放、视窗锁定、区间统计和 P95/P99、按设备时间播放暂停、采集点事件时间联动、frame-config 封存、源码位置元数据、源码行只读预览、连续时间线和离线双帧联动。
 
 [M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 

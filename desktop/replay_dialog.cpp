@@ -1,15 +1,19 @@
 #include "replay_dialog.h"
+#include "batch_analysis_dialog.h"
+#include "batch_analysis.h"
 #include "capture_window.h"
 #include "replay_decoder.h"
 #include "replay_source.h"
 #include "frame_compare_panel.h"
 #include "frame_timeline.h"
 #include "watch_chart.h"
+#include "source_match.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <QDesktopServices>
+#include <QDir>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
@@ -65,7 +69,13 @@ struct ReplayDialog::Impl : QObject {
     QComboBox *playSpeed=new QComboBox;
     QPushButton *latest=new QPushButton("回到最新");
     QPushButton *compare=new QPushButton("双帧对比…");
+    QPushButton *batchAnalysis=new QPushButton("批量分析…");
     QPushButton *conditionCapture=new QPushButton("条件窗口…");
+    QLineEdit *sourceBuildRoot=new QLineEdit;
+    QLineEdit *sourceLocalRoot=new QLineEdit;
+    QLabel *sourceVersion=new QLabel;
+    QPushButton *sourceAutoMatch=new QPushButton("自动匹配源码");
+    QHash<QString,QString> sourceLocalPaths;
     std::unique_ptr<PointGroup> compareGroup;
     qint64 watchCursors[2]={-1,-1};
     int watchWindowMs=10000;
@@ -225,12 +235,13 @@ struct ReplayDialog::Impl : QObject {
 
     void openSourceAt(const QString &tag) {
         const auto site=decoder.sourceSites().value(tag);
-        if (site.path.isEmpty() || !QFileInfo(site.path).isFile()) {
+        const QString localPath=sourceLocalPaths.value(tag,site.path);
+        if (localPath.isEmpty() || !QFileInfo(localPath).isFile()) {
             status->setText("本机找不到该源码文件，仍保留设备端路径和行号："+
                 (site.path.isEmpty()?QString("—"):site.path));
             return;
         }
-        QFile file(site.path);
+        QFile file(localPath);
         if (!file.open(QIODevice::ReadOnly|QIODevice::Text)) {
             status->setText("无法读取源码文件："+site.path+" · "+file.errorString());
             return;
@@ -260,9 +271,9 @@ struct ReplayDialog::Impl : QObject {
         buttons->addWidget(open);
         buttons->addWidget(close);
         layout->addLayout(buttons);
-        connect(open,&QPushButton::clicked,&preview,[this,site] {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(site.path));
-            status->setText("已请求系统打开源码文件："+site.path);
+        connect(open,&QPushButton::clicked,&preview,[this,site,localPath] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(localPath));
+            status->setText("已请求系统打开源码文件："+localPath);
         });
         connect(close,&QPushButton::clicked,&preview,&QDialog::accept);
         preview.exec();
@@ -481,6 +492,23 @@ struct ReplayDialog::Impl : QObject {
         auto *sourcePage=new QWidget;
         auto *sourceLayout=new QVBoxLayout(sourcePage);
         sourceSummary->setWordWrap(true);
+        auto *sourceControls=new QHBoxLayout;
+        sourceBuildRoot->setObjectName("replaySourceBuildRoot");
+        sourceBuildRoot->setPlaceholderText("设备编译根，例如 /home/nvidia/RadarApp");
+        sourceBuildRoot->setToolTip("用于把 DWARF 绝对路径转换为相对路径。留空时按源码文件所在目录匹配文件名。");
+        sourceLocalRoot->setObjectName("replaySourceLocalRoot");
+        sourceLocalRoot->setPlaceholderText("本机源码根目录");
+        sourceLocalRoot->setToolTip("选择包含源码 checkout 的本机目录，自动匹配会校验 DWARF 文件摘要（若录制提供）。");
+        sourceControls->addWidget(new QLabel("编译根"));
+        sourceControls->addWidget(sourceBuildRoot,1);
+        sourceControls->addWidget(new QLabel("本机根"));
+        sourceControls->addWidget(sourceLocalRoot,1);
+        sourceAutoMatch->setObjectName("replaySourceAutoMatch");
+        sourceControls->addWidget(sourceAutoMatch);
+        sourceLayout->addLayout(sourceControls);
+        sourceVersion->setObjectName("replaySourceVersion");
+        sourceVersion->setWordWrap(true);
+        sourceLayout->addWidget(sourceVersion);
         sourceLayout->addWidget(sourceSummary);
         sourceTable->setObjectName("replaySourceTable");
         sourceTable->setColumnCount(5);
@@ -524,6 +552,10 @@ struct ReplayDialog::Impl : QObject {
         compare->setToolTip("比较已重建帧的阶段时间和变量值");
         compare->setEnabled(false);
         bar->addWidget(compare);
+        batchAnalysis->setObjectName("replayBatchAnalysis");
+        batchAnalysis->setToolTip("对当前录制重建的多帧执行分位数统计、阶段耗时统计和异常筛选");
+        batchAnalysis->setEnabled(false);
+        bar->addWidget(batchAnalysis);
         conditionCapture->setObjectName("replayConditionCapture");
         conditionCapture->setToolTip("在已解码的局部变量事件上查找前后窗条件段");
         conditionCapture->setEnabled(false);
@@ -643,7 +675,56 @@ struct ReplayDialog::Impl : QObject {
             dialogCompare.exec();
             frameTimeline->setComparison(0,0);
         });
+        connect(batchAnalysis,&QPushButton::clicked,this,[this] {
+            const auto rows=decoder.frames().window();
+            if (rows.isEmpty() || decoder.frameTags().isEmpty()) return;
+            BatchAnalysisDialog panel(rows,decoder.frameTags(),dialog);
+            panel.framePicked=[this](quint64 id) {
+                const auto *row=decoder.frames().find(id);
+                if (!row) return;
+                if (source.seekDeviceNs(row->firstNs) && source.current()) {
+                    refresh(source.current()->sequence);
+                    status->setText(QString("已定位批量分析帧 %1 · 设备时间 %2 ns").arg(id).arg(row->firstNs));
+                }
+            };
+            panel.exec();
+        });
         connect(conditionCapture,&QPushButton::clicked,this,[this] { openConditionalCapture(); });
+        connect(sourceAutoMatch,&QPushButton::clicked,this,[this] {
+            const auto localRoot=QDir::cleanPath(sourceLocalRoot->text().trimmed());
+            if (localRoot.isEmpty() || !QFileInfo(localRoot).isDir()) {
+                sourceVersion->setText("自动匹配失败 · 本机源码根目录不存在或不可读");
+                return;
+            }
+            QString buildRoot=sourceBuildRoot->text().trimmed();
+            if (buildRoot.isEmpty()) {
+                const auto first=decoder.sourceSites().isEmpty()?QString():decoder.sourceSites().constBegin().value().path;
+                buildRoot=first.isEmpty()?QString("."):QFileInfo(first).path();
+            }
+            const auto version=source::readSourceVersion(localRoot);
+            sourceVersion->setText(version.valid()
+                ? QString("源码版本 · %1 · %2%3")
+                    .arg(version.commit.left(12),version.branch.isEmpty()?QString("分支未知"):version.branch,
+                         version.dirty?QString(" · 工作区有修改"):QString())
+                : QString("源码版本 · 未关联 Git · %1").arg(version.error));
+            int matched=0,verified=0,ambiguous=0,missing=0;
+            for (int row=0;row<sourceTable->rowCount();++row) {
+                const auto tag=sourceTable->item(row,0)->text();
+                const auto site=decoder.sourceSites().value(tag);
+                const auto result=source::matchFile(site.path,{},buildRoot,localRoot);
+                if (result.matched()) {
+                    sourceLocalPaths.insert(tag,result.localPath);
+                    ++matched;
+                }
+                if (result.status==source::MatchStatus::matched) ++verified;
+                if (result.status==source::MatchStatus::ambiguous) ++ambiguous;
+                if (result.status==source::MatchStatus::notFound) ++missing;
+                sourceTable->item(row,1)->setText(result.matched()?result.localPath:site.path);
+                sourceTable->item(row,4)->setText(source::matchStatusText(result.status));
+            }
+            sourceSummary->setText(QString("自动匹配完成 · %1 个源码位置 · 成功 %2 · 摘要验证 %3 · 候选冲突 %4 · 未找到 %5。双击成功行查看本机源码。")
+                .arg(sourceTable->rowCount()).arg(matched).arg(verified).arg(ambiguous).arg(missing));
+        });
         QString error;
         if (!source.open(path,error)) {
             metadata->setText("无法打开录制文件");
@@ -702,6 +783,7 @@ struct ReplayDialog::Impl : QObject {
         if (source.size()>20000) status->setText("仅显示前 20,000 个记录块。"+decodeSummary);
         else status->setText(source.statusText()+"\n"+decodeSummary);
         compare->setEnabled(decoder.frames().window().size()>=2 && decoder.frameTags().size()>=2);
+        batchAnalysis->setEnabled(!decoder.frames().window().isEmpty() && decoder.frameTags().size()>=2);
         refreshOfflinePanels(source.size()>0 ? source.entries().first().deviceNs : 0,false);
         previous->setEnabled(false);
         next->setEnabled(source.size()>0);
@@ -824,3 +906,5 @@ ReplayDialog::ReplayDialog(QString path,QWidget *parent):QDialog(parent),impl_(s
 ReplayDialog::~ReplayDialog()=default;
 
 } // namespace monitor
+
+\r\n
