@@ -636,7 +636,12 @@ struct ReplayDialog::Impl : QObject {
                     ns=row->hits.at(zero).front().ns;
                 if (source.seekDeviceNs(ns) && source.current()) refresh(source.current()->sequence);
             };
+            dialogCompare.comparisonChanged=[this](quint64 baseId,quint64 otherId,int) {
+                frameTimeline->setComparison(baseId,otherId);
+            };
+            dialogCompare.syncComparison();
             dialogCompare.exec();
+            frameTimeline->setComparison(0,0);
         });
         connect(conditionCapture,&QPushButton::clicked,this,[this] { openConditionalCapture(); });
         QString error;

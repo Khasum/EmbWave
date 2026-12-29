@@ -1,6 +1,7 @@
 #include "recording.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -68,6 +69,19 @@ int main() {
     RecordingReader bad;
     CHECK(bad.open(damaged,error));
     CHECK(bad.corrupt() && bad.entries().isEmpty());
+
+    // An active manual recording keeps its valid prefix visible so a crash or
+    // forced stop can still be opened as a truncated EWREC file.
+    const auto partial=dir.filePath("partial.ewr");
+    RecordingWriter liveWriter;
+    CHECK(liveWriter.open(partial,QJsonObject{{"mode","partial"}},error));
+    for (quint64 i=1;i<=128;++i)
+        CHECK(liveWriter.append(RecordingKind::Marker,i,4000+i,"prefix",error));
+    RecordingReader liveReader;
+    CHECK(liveReader.open(partial,error) && liveReader.truncated() &&
+          liveReader.entries().size()==128 && liveReader.entries().front().payload=="prefix");
+    liveWriter.cancel();
+    CHECK(!QFileInfo::exists(partial));
 
     const auto wrong=dir.filePath("wrong-version.ewr");
     auto wrongBytes=original;

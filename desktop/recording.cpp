@@ -4,7 +4,6 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSaveFile>
 #include <QtEndian>
 #include <algorithm>
 
@@ -27,7 +26,7 @@ template<class T> T get(const QByteArray &bytes,int offset) {
     return qFromLittleEndian<T>(reinterpret_cast<const uchar *>(bytes.constData()+offset));
 }
 
-bool writeAll(QSaveFile &file,const QByteArray &bytes) {
+bool writeAll(QFile &file,const QByteArray &bytes) {
     qsizetype offset=0;
     while (offset<bytes.size()) {
         const auto written=file.write(bytes.constData()+offset,bytes.size()-offset);
@@ -38,9 +37,9 @@ bool writeAll(QSaveFile &file,const QByteArray &bytes) {
 }
 }
 
-class RecordingWriter::File final : public QSaveFile {
+class RecordingWriter::File final : public QFile {
 public:
-    explicit File(const QString &path):QSaveFile(path) {}
+    explicit File(const QString &path):QFile(path) {}
 };
 
 RecordingWriter::~RecordingWriter() {cancel();}
@@ -74,7 +73,8 @@ bool RecordingWriter::open(const QString &path,const QJsonObject &metadata,QStri
     put<quint32>(header,16,crc32(encoded));
     if (!writeAll(*file,header) || !writeAll(*file,encoded)) {
         error="无法写入录制文件 · "+file->errorString();
-        file->cancelWriting();
+        file->close();
+        file->remove();
         delete file;
         return false;
     }
@@ -107,19 +107,29 @@ bool RecordingWriter::append(RecordingKind kind,quint64 sequence,quint64 deviceN
                              const QByteArray &payload,QString &error,quint8 flags) {
     if (!writeRecord(kind,flags,sequence,deviceNs,payload,error)) return false;
     ++records_;
+    // Keep a readable partial file during a long manual recording. QFile is
+    // intentionally used instead of QSaveFile so a process crash leaves the
+    // valid prefix available to EWREC recovery.
+    if ((records_&127u)==0 && !file_->flush()) {
+        error="录制刷新失败 · "+file_->errorString();
+        return false;
+    }
     return true;
 }
 
 bool RecordingWriter::close(QString &error) {
     error.clear();
     if (!file_) return true;
+    const auto path=file_->fileName();
     QByteArray footer(footerSize,Qt::Uninitialized);
     std::copy(footerMagic.cbegin(),footerMagic.cend(),footer.begin());
     put<quint64>(footer,8,records_);
     const bool written=writeAll(*file_,footer) && file_->flush();
-    if (!written || !file_->commit()) {
-        error="录制封存失败 · "+file_->errorString();
-        file_->cancelWriting();
+    const auto failure=written?QString{}:file_->errorString();
+    file_->close();
+    if (!written) {
+        QFile::remove(path);
+        error="录制封存失败 · "+failure;
         delete file_;
         file_=nullptr;
         return false;
@@ -131,7 +141,8 @@ bool RecordingWriter::close(QString &error) {
 
 void RecordingWriter::cancel() {
     if (!file_) return;
-    file_->cancelWriting();
+    file_->close();
+    file_->remove();
     delete file_;
     file_=nullptr;
 }
@@ -150,57 +161,74 @@ bool RecordingReader::open(const QString &path,QString &error) {
     if (info.size()>maxFile) {error="录制文件超过 2 GiB 上限";return false;}
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {error="无法打开录制文件 · "+file.errorString();return false;}
-    const auto all=file.readAll();
-    if (all.size()<headerSize || all.left(8)!=headerMagic) {error="录制格式不是 EWREC1";return false;}
-    if (get<quint16>(all,8)!=formatVersion) {error="不支持的录制版本";return false;}
-    const auto metadataSize=get<quint32>(all,12);
-    if (metadataSize>maxMetadata || all.size()<headerSize+qint64(metadataSize)) {
+    const auto header=file.read(headerSize);
+    if (header.size()<headerSize || header.left(8)!=headerMagic) {error="录制格式不是 EWREC1";return false;}
+    if (get<quint16>(header,8)!=formatVersion) {error="不支持的录制版本";return false;}
+    const auto metadataSize=get<quint32>(header,12);
+    if (metadataSize>maxMetadata || file.size()-file.pos()<qint64(metadataSize)) {
         error="录制元数据长度无效";return false;
     }
-    const auto metadataBytes=all.mid(headerSize,int(metadataSize));
-    if (get<quint32>(all,16)!=RecordingWriter::crc32(metadataBytes)) {
+    const auto metadataBytes=file.read(metadataSize);
+    if (metadataBytes.size()!=qint64(metadataSize) ||
+        get<quint32>(header,16)!=RecordingWriter::crc32(metadataBytes)) {
         error="录制元数据校验失败";return false;
     }
     QJsonParseError parseError;
     const auto document=QJsonDocument::fromJson(metadataBytes,&parseError);
     if (!document.isObject()) {error="录制元数据不是 JSON 对象";return false;}
     metadata_=document.object();
-    qsizetype offset=headerSize+metadataSize;
-    while (offset<all.size()) {
-        const auto remaining=all.size()-offset;
-        if (remaining>=footerSize && all.mid(offset,8)==footerMagic) {
-            const auto count=get<quint64>(all,offset+8);
+    while (file.pos()<file.size()) {
+        const auto marker=file.read(8);
+        if (marker.size()<8) {
+            truncated_=true;
+            error="录制尾块不完整，已恢复有效块";
+            break;
+        }
+        if (marker==footerMagic) {
+            const auto footer=file.read(footerSize-8);
+            if (footer.size()!=footerSize-8) {
+                truncated_=true;
+                error="录制尾块不完整，已恢复有效块";
+                break;
+            }
+            const auto count=get<quint64>(footer,0);
             if (count!=quint64(entries_.size())) {
                 corrupt_=true;
                 error="录制索引数量不一致，已恢复有效块";
             } else {
                 sealed_=true;
             }
-            offset+=footerSize;
-            if (offset!=all.size()) {
+            if (file.pos()!=file.size()) {
                 corrupt_=true;
                 error="录制封存尾部有额外数据，已恢复有效块";
             }
             break;
         }
-        if (remaining<chunkHeaderSize) {
+        const auto rest=file.read(chunkHeaderSize-8);
+        if (rest.size()!=chunkHeaderSize-8) {
             truncated_=true;
             error="录制尾块不完整，已恢复有效块";
             break;
         }
-        const auto payloadSize=get<quint32>(all,offset+20);
-        if (payloadSize>maxPayload || chunkHeaderSize+qint64(payloadSize)>remaining) {
+        const auto chunkHeader=marker+rest;
+        const auto payloadSize=get<quint32>(chunkHeader,20);
+        if (payloadSize>maxPayload || file.size()-file.pos()<qint64(payloadSize)) {
             truncated_=true;
             error="录制尾块长度不完整，已恢复有效块";
             break;
         }
-        const auto payload=all.mid(offset+chunkHeaderSize,int(payloadSize));
-        if (get<quint32>(all,offset+24)!=RecordingWriter::crc32(payload)) {
+        const auto payload=file.read(payloadSize);
+        if (payload.size()!=qint64(payloadSize)) {
+            truncated_=true;
+            error="录制尾块长度不完整，已恢复有效块";
+            break;
+        }
+        if (get<quint32>(chunkHeader,24)!=RecordingWriter::crc32(payload)) {
             corrupt_=true;
             error="录制块校验失败，已恢复前序有效块";
             break;
         }
-        const auto rawKind=static_cast<quint8>(all.at(offset));
+        const auto rawKind=static_cast<quint8>(chunkHeader.at(0));
         const bool known=rawKind>=quint8(RecordingKind::Snapshot) &&
             rawKind<=quint8(RecordingKind::ConditionJson);
         if (!known) {
@@ -208,11 +236,10 @@ bool RecordingReader::open(const QString &path,QString &error) {
             // payload is still CRC checked and can be skipped by old clients.
         }
         entries_.append({static_cast<RecordingKind>(rawKind),
-                         static_cast<quint8>(all.at(offset+1)),
-                         get<quint64>(all,offset+4),get<quint64>(all,offset+12),payload});
-        offset+=chunkHeaderSize+payloadSize;
+                         static_cast<quint8>(chunkHeader.at(1)),
+                         get<quint64>(chunkHeader,4),get<quint64>(chunkHeader,12),payload});
     }
-    if (offset==all.size() && !sealed_ && !corrupt_ && !truncated_) {
+    if (file.pos()==file.size() && !sealed_ && !corrupt_ && !truncated_) {
         truncated_=true;
         error="录制未正常封存，已恢复有效块";
     }
@@ -304,7 +331,12 @@ void RecordingQueue::run(QString path,QJsonObject metadata) {
             break;
         }
     }
-    if (!failed_ && !writer_.close(error)) {
+    if (failed_) {
+        // Remove the incomplete file before the queue is allowed to restart,
+        // otherwise the next start() sees a stale writer and reports that a
+        // recording is already open.
+        writer_.cancel();
+    } else if (!writer_.close(error)) {
         std::lock_guard guard(mutex_);
         failed_=true;
         failure_=error;

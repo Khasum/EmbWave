@@ -4,7 +4,7 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.8.1 · M12.2 双帧比较**　在帧关联视图中浏览多帧连续时间线，并任意选择两帧、共同零点、阶段耗时和变量快照进行差分。对比表显示对比减基准，缺测、歧义、字段不兼容和逆序会保留原因。关闭对话框后原连续时间线和选中帧保持不变。[使用步骤](docs/user-guide.md#48-比较任意两帧) · [实现与验收](docs/m122-double-frame-comparison.md)
+**V0.8.1 · M13.1 手动录制与离线回放**　在帧关联视图中浏览多帧连续时间线，并任意选择两帧、共同零点、阶段耗时和变量快照进行差分。手动录制写入 EWREC1，活动文件按批次 flush，异常结束后可以回看已完成的前缀。离线比较会同步高亮连续时间线，Watch、点事件和源码位置保持联动。关闭对话框后原连续时间线和选中帧保持不变。[使用步骤](docs/user-guide.md#48-比较任意两帧) · [M13.1 实现与验收](docs/m131-recording.md)
 
 **M11.5 采集扰动评估**　在 Jetson AGX Orin 和 WSL2 上对照独跑、单点、四点及每点 0、1、4、8 个变量。切换 1、5、10 kHz，查看处理时间、超期、丢失、CPU 和协议流量。[测试结果与复现](docs/m115-point-impact.md) · [离线交互图表](docs/m115/report.html)（下载后打开）
 
@@ -34,7 +34,7 @@ M11.5 的提交记录由 `point_impact_report` 离线测试校验。它会重新
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
-**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。M13.1 已接入菜单式手动录制、三条实时数据链路、原始录制查看、基础解码验证、Watch 离线波形、变量显示筛选、A/B 游标、窗口缩放、视窗锁定、区间统计和 P95/P99、按设备时间播放暂停、采集点事件时间联动、frame-config 封存、源码位置元数据、源码行只读预览和连续时间线，完整离线工作区仍在开发中。
+**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。M13.1 已接入菜单式手动录制、三条实时数据链路、EWREC 增量写入与活动文件恢复、原始录制查看、基础解码验证、Watch 离线波形、变量显示筛选、A/B 游标、窗口缩放、视窗锁定、区间统计和 P95/P99、按设备时间播放暂停、采集点事件时间联动、frame-config 封存、源码位置元数据、源码行只读预览、连续时间线和离线双帧联动。
 
 [M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 
