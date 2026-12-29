@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -67,13 +68,27 @@ private:
     bool enabled_by_us_ = false;
     std::string pending_;
     std::vector<Active> active_;
+    struct PerfRing {
+        int fd=-1;
+        void *mapping=nullptr;
+        size_t mapping_size=0;
+        uint64_t data_offset=0;
+        uint64_t data_size=0;
+        uint32_t cpu=0;
+        Active active;
+    };
+    std::vector<PerfRing> perf_rings_;
     uint64_t last_overrun_ = 0;
     bool have_overrun_ = false;
     uint64_t lost_total_ = 0, parse_total_ = 0, events_total_ = 0;
 
     void setup(SchedulerMode mode);
+    bool setupTracefs();
+    bool setupPerf();
     void close();
+    void closePerf();
     void drain(SchedulerData &out);
+    void drainPerf(SchedulerData &out);
     void updateOverrun(SchedulerData &out);
 };
 

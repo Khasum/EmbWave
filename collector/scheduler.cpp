@@ -1,21 +1,40 @@
 #include "scheduler.h"
 
 #include <fcntl.h>
+#include <linux/perf_event.h>
+#include <sched.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <sstream>
+#include <limits>
 
 namespace embwave {
 namespace {
 
 constexpr size_t max_line = 16 * 1024;
 constexpr size_t max_events = 4096;
+constexpr size_t perf_ring_pages = 8;
+constexpr size_t perf_max_cpus = 4096;
+
+long perfEventOpen(struct perf_event_attr *attr,pid_t pid,int cpu,int group,unsigned long flags) {
+#ifdef __NR_perf_event_open
+    return syscall(__NR_perf_event_open,attr,pid,cpu,group,flags);
+#else
+    errno=ENOSYS;
+    return -1;
+#endif
+}
 
 std::string valueAfter(std::string_view line, std::string_view key) {
     const auto pos = line.find(key);
@@ -121,14 +140,25 @@ void SchedulerSampler::setup(SchedulerMode mode) {
         capability_.status = "CPU 调度事件采集未启用";
         return;
     }
-    if (mode == SchedulerMode::Perf) {
-        capability_.status = "perf 调度后端尚未启用，当前仅支持 tracefs";
-        return;
-    }
+    if (mode == SchedulerMode::Perf) { setupPerf(); return; }
+    if (mode == SchedulerMode::Auto && setupTracefs()) return;
+    if (mode == SchedulerMode::Tracefs) { setupTracefs(); return; }
+    // Auto tries perf after tracefs. If both are unavailable, keep a useful
+    // capability diagnostic instead of failing ordinary resource sampling.
+    const auto tracefsStatus=capability_.status;
+    const auto tracefsDenied=capability_.permission_denied;
+    if (setupPerf()) return;
+    if (!capability_.permission_denied && tracefsDenied) capability_.permission_denied=true;
+    if (!tracefsStatus.empty() && capability_.status.find("不可用") != std::string::npos)
+        capability_.status=tracefsStatus+"；perf "+capability_.status;
+}
+
+bool SchedulerSampler::setupTracefs() {
+    capability_.backend = capability_.backend == "auto" ? "auto" : "tracefs";
     trace_root_ = findTraceRoot();
     if (trace_root_.empty()) {
         capability_.status = "tracefs 未挂载或 sched_switch 事件不可用";
-        return;
+        return false;
     }
     enable_path_ = trace_root_ + "/events/sched/sched_switch/enable";
     pipe_path_ = trace_root_ + "/trace_pipe";
@@ -143,7 +173,7 @@ void SchedulerSampler::setup(SchedulerMode mode) {
             if (enable >= 0) ::close(enable);
             capability_.permission_denied = errno == EACCES || errno == EPERM;
             capability_.status = capability_.permission_denied ? "tracefs sched_switch 权限不足" : "无法启用 tracefs sched_switch";
-            return;
+            return false;
         }
         ::close(enable);
         enabled_by_us_ = true;
@@ -157,11 +187,105 @@ void SchedulerSampler::setup(SchedulerMode mode) {
             if (disable >= 0) { const auto ignored = ::write(disable, "0", 1); (void)ignored; ::close(disable); }
             enabled_by_us_ = false;
         }
-        return;
+        return false;
     }
     capability_.supported = true;
     capability_.status = "tracefs sched_switch 调度事件采集中";
     active_.resize(256);
+    return true;
+}
+
+bool SchedulerSampler::setupPerf() {
+    // The tracepoint ID is exposed by tracefs even when trace_pipe is not
+    // readable. perf_event_open then consumes binary records from a ring.
+    const auto root=findTraceRoot();
+    if (root.empty()) {
+        capability_.status="perf sched_switch tracepoint 不可用";
+        return false;
+    }
+    const auto idPath=root+"/events/sched/sched_switch/id";
+    const int idFd=::open(idPath.c_str(),O_RDONLY|O_CLOEXEC);
+    char idText[64]{};
+    const auto idBytes=idFd<0 ? -1 : ::read(idFd,idText,sizeof(idText)-1);
+    const auto idErrno=idBytes<0 ? errno : 0;
+    if (idFd>=0) ::close(idFd);
+    uint64_t traceId=0;
+    const auto idEnd=idBytes>0 ? idText+idBytes : idText;
+    const auto idResult=idBytes>0 ? std::from_chars(idText,idEnd,traceId) : std::from_chars(idText,idText,traceId);
+    if (idBytes<0) {
+        capability_.permission_denied=idErrno==EACCES || idErrno==EPERM;
+        capability_.status=capability_.permission_denied ? "perf sched_switch tracepoint 权限不足" : "无法读取 perf sched_switch tracepoint ID";
+        return false;
+    }
+    if (idResult.ec!=std::errc{} || idResult.ptr==idText || traceId>std::numeric_limits<uint32_t>::max()) {
+        capability_.status="无法解析 perf sched_switch tracepoint ID";
+        return false;
+    }
+    const long online=sysconf(_SC_NPROCESSORS_ONLN);
+    if (online<=0 || online>static_cast<long>(perf_max_cpus)) {
+        capability_.status="无法确定 perf CPU 数量";
+        return false;
+    }
+    const long page=sysconf(_SC_PAGESIZE);
+    if (page<=0) {
+        capability_.status="无法确定 perf 页大小";
+        return false;
+    }
+    const size_t mapSize=static_cast<size_t>(page)*(perf_ring_pages+1);
+    for (int cpu=0;cpu<online;++cpu) {
+        perf_event_attr attr{};
+        attr.type=PERF_TYPE_TRACEPOINT;
+        attr.size=sizeof(attr);
+        attr.config=traceId;
+        attr.sample_period=1;
+        attr.sample_type=PERF_SAMPLE_TID|PERF_SAMPLE_TIME|PERF_SAMPLE_CPU|PERF_SAMPLE_RAW;
+        attr.wakeup_events=1;
+        attr.disabled=1;
+        attr.exclude_user=1;
+        attr.exclude_hv=1;
+        attr.use_clockid=1;
+        attr.clockid=CLOCK_MONOTONIC;
+        const int fd=static_cast<int>(perfEventOpen(&attr,-1,cpu,-1,0));
+        if (fd<0) {
+            capability_.permission_denied=errno==EACCES || errno==EPERM;
+            capability_.status=capability_.permission_denied
+                ? "perf sched_switch 权限不足"
+                : errno==ENOSYS ? "内核不支持 perf_event_open"
+                : "无法打开 perf sched_switch CPU "+std::to_string(cpu);
+            closePerf();
+            return false;
+        }
+        void *mapping=::mmap(nullptr,mapSize,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+        if (mapping==MAP_FAILED) {
+            ::close(fd);
+            capability_.permission_denied=errno==EACCES || errno==EPERM;
+            capability_.status=capability_.permission_denied ? "perf ring 权限不足" : "无法映射 perf ring buffer";
+            closePerf();
+            return false;
+        }
+        auto *meta=static_cast<perf_event_mmap_page *>(mapping);
+        if (!meta->data_offset || !meta->data_size || meta->data_offset<static_cast<uint64_t>(page) ||
+            meta->data_offset>mapSize || meta->data_size>mapSize-meta->data_offset) {
+            ::munmap(mapping,mapSize); ::close(fd);
+            capability_.status="perf ring buffer 元数据无效";
+            closePerf();
+            return false;
+        }
+        perf_rings_.push_back({fd,mapping,mapSize,meta->data_offset,meta->data_size,static_cast<uint32_t>(cpu),{}});
+    }
+    for (const auto &ring:perf_rings_) {
+        if (::ioctl(ring.fd,PERF_EVENT_IOC_RESET,0)<0 || ::ioctl(ring.fd,PERF_EVENT_IOC_ENABLE,0)<0) {
+            capability_.permission_denied=errno==EACCES || errno==EPERM;
+            capability_.status=capability_.permission_denied ? "perf 调度事件启用权限不足" : "无法启用 perf 调度事件";
+            closePerf();
+            return false;
+        }
+    }
+    capability_.backend="perf";
+    capability_.supported=true;
+    capability_.permission_denied=false;
+    capability_.status="perf sched_switch ring buffer 调度事件采集中 · CLOCK_MONOTONIC";
+    return true;
 }
 
 void SchedulerSampler::close() {
@@ -172,6 +296,20 @@ void SchedulerSampler::close() {
         if (disable >= 0) { const auto ignored = ::write(disable, "0", 1); (void)ignored; ::close(disable); }
     }
     enabled_by_us_ = false;
+    closePerf();
+}
+
+void SchedulerSampler::closePerf() {
+    for (auto &ring:perf_rings_) {
+        if (ring.fd>=0) {
+            ::ioctl(ring.fd,PERF_EVENT_IOC_DISABLE,0);
+            ::close(ring.fd);
+        }
+        if (ring.mapping) ::munmap(ring.mapping,ring.mapping_size);
+        ring.fd=-1;
+        ring.mapping=nullptr;
+    }
+    perf_rings_.clear();
 }
 
 void SchedulerSampler::updateOverrun(SchedulerData &out) {
@@ -253,15 +391,102 @@ void SchedulerSampler::drain(SchedulerData &out) {
     if (out.events.size() >= max_events) ++out.lost_events;
 }
 
+void SchedulerSampler::drainPerf(SchedulerData &out) {
+    for (auto &ring:perf_rings_) {
+        auto *meta=static_cast<perf_event_mmap_page *>(ring.mapping);
+        const auto head=__atomic_load_n(&meta->data_head,__ATOMIC_ACQUIRE);
+        auto tail=meta->data_tail;
+        if (tail>head) {
+            ++out.parse_errors;
+            tail=head;
+        }
+        if (head-tail>ring.data_size) {
+            // The metadata page confirms an overwrite, but does not expose
+            // the number of records that were overwritten.
+            ++out.lost_events;
+            tail=head-ring.data_size;
+        }
+        const auto copy=[&](uint64_t position,void *destination,size_t size) {
+            auto *data=static_cast<unsigned char *>(ring.mapping)+ring.data_offset;
+            const auto offset=static_cast<size_t>(position % ring.data_size);
+            const auto first=std::min(size,static_cast<size_t>(ring.data_size)-offset);
+            std::memcpy(destination,data+offset,first);
+            if (first<size) std::memcpy(static_cast<unsigned char *>(destination)+first,data,size-first);
+        };
+        while (tail<head) {
+            perf_event_header header{};
+            if (head-tail<sizeof(header)) { ++out.parse_errors; tail=head; break; }
+            copy(tail,&header,sizeof(header));
+            if (header.size<sizeof(header) || header.size>ring.data_size || tail+header.size>head) {
+                ++out.parse_errors; tail=head; break;
+            }
+            std::vector<unsigned char> record(header.size);
+            copy(tail,record.data(),record.size());
+            tail+=header.size;
+            if (header.type==PERF_RECORD_LOST) {
+                uint64_t lost=0;
+                if (record.size()>=sizeof(header)+16) std::memcpy(&lost,record.data()+sizeof(header)+8,sizeof(lost));
+                out.lost_events+=lost?lost:1;
+                continue;
+            }
+            if (header.type!=PERF_RECORD_SAMPLE) continue;
+            const auto *payload=record.data()+sizeof(header);
+            const size_t payloadSize=record.size()-sizeof(header);
+            // PERF_SAMPLE_TID, TIME, CPU and RAW in the order requested by
+            // setupPerf. On the supported 64-bit targets, sched_switch RAW
+            // starts with the four common trace_entry fields, followed by
+            // prev_comm[16], prev_pid, prev_prio, prev_state[8],
+            // next_comm[16], next_pid and next_prio.
+            if (payloadSize<4+4+8+4+4+4 || payloadSize>1<<20) { ++out.parse_errors; continue; }
+            size_t at=0;
+            uint32_t pid=0,tid=0,cpu=ring.cpu,unused=0,rawSize=0;
+            uint64_t timestamp=0;
+            std::memcpy(&pid,payload+at,4); at+=4;
+            std::memcpy(&tid,payload+at,4); at+=4;
+            std::memcpy(&timestamp,payload+at,8); at+=8;
+            std::memcpy(&cpu,payload+at,4); at+=4;
+            std::memcpy(&unused,payload+at,4); at+=4;
+            (void)pid; (void)tid; (void)unused;
+            std::memcpy(&rawSize,payload+at,4); at+=4;
+            if (rawSize<64 || at+rawSize>payloadSize) { ++out.parse_errors; continue; }
+            const auto *raw=payload+at;
+            const auto text=[&](size_t offset) {
+                const auto *begin=reinterpret_cast<const char *>(raw+offset);
+                const auto length=strnlen(begin,16);
+                return std::string(begin,length);
+            };
+            uint32_t prevPid=0,nextPid=0;
+            std::memcpy(&prevPid,raw+24,4);
+            std::memcpy(&nextPid,raw+56,4);
+            const auto prevComm=text(8),nextComm=text(40);
+            ++out.events_seen;
+            auto &active=ring.active;
+            if (active.tid && timestamp>=active.start_ns && out.events.size()<max_events)
+                out.events.push_back({active.start_ns,timestamp,active.tid,active.tid,cpu,active.comm,"running","perf:sched_switch"});
+            else if (active.tid && timestamp<active.start_ns) ++out.parse_errors;
+            active.start_ns=timestamp;
+            active.tid=nextPid;
+            active.comm=nextComm;
+            (void)prevPid;
+            (void)prevComm;
+        }
+        __atomic_store_n(&meta->data_tail,tail,__ATOMIC_RELEASE);
+        if (out.events.size()>=max_events) ++out.lost_events;
+    }
+}
+
 SchedulerData SchedulerSampler::sample() {
     SchedulerData out = capability_;
     out.events.clear();
     out.lost_events = 0;
     out.parse_errors = 0;
     out.events_seen = 0;
-    if (!capability_.supported || pipe_fd_ < 0) return out;
-    drain(out);
-    updateOverrun(out);
+    if (!capability_.supported) return out;
+    if (!perf_rings_.empty()) drainPerf(out);
+    else if (pipe_fd_ >= 0) {
+        drain(out);
+        updateOverrun(out);
+    } else return out;
     lost_total_ += out.lost_events;
     parse_total_ += out.parse_errors;
     events_total_ += out.events_seen;

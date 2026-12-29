@@ -15,7 +15,7 @@ M14.3 在 M14.2 的调度能力模型之上增加可选的 Linux CPU 调度事�
 | `off` | 不访问 tracefs 或 perf，默认采集开销和旧版本一致 |
 | `auto` | 探测可用后端，优先 tracefs。没有权限或事件源时返回能力状态并继续普通快照 |
 | `tracefs` | 打开 `sched_switch` 事件和 `trace_pipe`。启用由本进程完成的事件，退出时关闭；已有启用状态不强行关闭 |
-| `perf` | 为后续 perf ring 后端保留协议和能力入口。未实现时明确返回不可用，不回退成伪造事件 |
+| `perf` | 使用 `perf_event_open` 为每个在线 CPU 创建 `sched_switch` ring buffer。权限、tracepoint 或内核能力不足时明确返回不可用，不回退成伪造事件 |
 
 tracefs 可能位于 `/sys/kernel/tracing` 或 `/sys/kernel/debug/tracing`。后端只读取 `sched_switch`，不读取业务报文或其他进程内存。权限不足、挂载缺失和事件文件不可读会进入能力状态，不会使整机资源采集失败。
 
@@ -74,6 +74,6 @@ tracefs 可能位于 `/sys/kernel/tracing` 或 `/sys/kernel/debug/tracing`。后
 ## 限制
 
 - 当前 tracefs 后端依赖目标内核开放 `sched_switch` 和 `trace_pipe`。没有 tracefs 或权限不足时只返回诊断状态。
-- perf ring 后端保留协议入口，尚未替代 tracefs 成为已验证实现。
+- M14.4 已实现 perf ring 后端。当前 WSL2 和 Orin 因 tracepoint、权限或内核配置限制未打开真实 ring，支持该能力的 Linux 设备仍需补做短时事件流与业务扰动实测。
 - 调度事件会增加目标机内核缓冲和采集器读取开销。高频业务设备应先做丢失、CPU 和业务吞吐对照，再开启长期采集。
 - 运行区间只反映采集到的内核调度证据，不能单独证明锁等待、I/O 阻塞或业务阶段因果关系。

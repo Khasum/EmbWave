@@ -17,8 +17,10 @@ int main() {
     const SchedulerSampler off(SchedulerMode::Off);
     CHECK(!off.capability().supported && off.capability().backend == "off");
     CHECK(off.capability().status.find("未启用") != std::string::npos);
-    const SchedulerSampler perf(SchedulerMode::Perf);
+    SchedulerSampler perf(SchedulerMode::Perf);
     CHECK(!perf.capability().supported && perf.capability().backend == "perf");
-    CHECK(perf.capability().status.find("尚未启用") != std::string::npos);
+    CHECK(!perf.capability().status.empty());
+    const auto sample=perf.sample();
+    CHECK(sample.backend == "perf" && sample.events.empty());
     return 0;
 }
