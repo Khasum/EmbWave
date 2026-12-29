@@ -1,7 +1,7 @@
 # EmbWave 调试工作区设计与开发计划
 
 - **状态**　产品方向与界面已讨论确认，技术方案和阶段划分供开发评审。
-- **实施进度**　[M10 工作区与双平台实测](m10-workspace.md) · [M10 周期采样与扰动](m10-performance.md) · [M12.2 双帧比较](m122-double-frame-comparison.md) · [M13.1 录制基础层](m131-recording.md) · [M13.2 条件捕获核心](m132-conditional-capture.md) · [M14.1 批量分析与源码溯源](m141-batch-analysis.md) · [M14.2 系统资源与时间域](m142-system-tracks.md) · [M14.3 CPU 调度事件](m143-scheduler-events.md) · [M14.4 Perf ring 调度后端](m144-perf-scheduler.md)。下文保留设计基线和后续阶段目标。
+- **实施进度**　[M10 工作区与双平台实测](m10-workspace.md) · [M10 周期采样与扰动](m10-performance.md) · [M12.2 双帧比较](m122-double-frame-comparison.md) · [M13.1 录制基础层](m131-recording.md) · [M13.2 条件捕获核心](m132-conditional-capture.md) · [M14.1 批量分析与源码溯源](m141-batch-analysis.md) · [M14.2 系统资源与时间域](m142-system-tracks.md) · [M14.3 CPU 调度事件](m143-scheduler-events.md) · [M14.4 Perf ring 调度后端](m144-perf-scheduler.md) · [M14.5 事件流与扰动验证](m145-perf-validation.md)。下文保留设计基线和后续阶段目标。
 - **M12.2 进度**　已完成 [M11.0 硬件可行性](m11-hardware-breakpoints.md)、[M11.1 单点事件](m111-source-points.md)、[M11.2 同步快照](m112-local-snapshots.md)、[M11.3 多采集点](m113-multipoint.md)、[M11.4 同帧关联](m114-frame-correlation.md)、[M11.5 采集性能与实时性扰动评估](m115-point-impact.md)、[M12.1 连续时间线](m121-continuous-timeline.md) 和 [M12.2 双帧比较](m122-double-frame-comparison.md)。当前通过 Perf 硬件执行断点同时采集同一进程多个线程的多个位置，每点独立选择最多 8 个标量并联动 Watch 和示波器。连续视图按设备时间显示多帧阶段条，双帧对话框支持共同零点、阶段差、变量差和缺测反馈。Uprobe 后端仍为后续设计，M13.1 已接入手动录制、EWREC 增量写入、离线回放和双帧到连续时间线的联动。
 - **基线**　EmbWave 0.2.0 · M9，仓库提交 `a5317ee`，2026-12-28 整理。
 - **适用范围**　Windows x64 上位机，Linux x86_64 / ARM64 目标机，首批验证环境为 WSL2 与 Jetson Orin。
@@ -461,6 +461,7 @@ Windows 上位机
 | **M14.2　系统资源与调度** | 已完成系统资源轨道、CPU/内存/网络/核心/采集器指标展示、资源完整性与时间精度标记、设备/PC/RAW 时间域检查、单调性和周期缺口诊断、调度事件能力与权限状态模型 | Windows 资源页和时间域测试通过。WSL2 采集器回归通过。Orin 已确认 schedstat 可读但 sched_switch tracefs 与 perf 事件源不可用，调度轨道明确降级，不推断线程运行区间 |
 | **M14.3　CPU 调度事件** | 已接入可选 tracefs `sched_switch` 后端、Scheduler/SchedulerEvent 协议字段、运行区间解码、权限状态、解析错误和丢失计数 | 标准 tracefs 行解析、旧帧兼容和异常区间校验通过。WSL2 与 Orin 按实际内核能力降级 |
 | **M14.4　Perf ring 调度后端** | 已接入 `perf_event_open` 每 CPU ring buffer、`PERF_RECORD_SAMPLE`/`PERF_RECORD_LOST` 解码、`CLOCK_MONOTONIC`、累计丢失与解析计数、权限和能力降级 | WSL2 全量采集器测试 22/22 通过，perf 因 tracepoint 权限不可用。Orin 继续按当前内核能力降级，具备 perf 事件源的 Linux 设备需补做真实 ring 事件流和业务扰动对照 |
+| **M14.5　Perf ring 事件流与扰动验证** | 已加入合成 `PERF_RECORD_SAMPLE`/`PERF_RECORD_LOST` 单测、64 位 `sched_switch` raw 布局校验、跨 CPU 稳定排序、ring 记录边界防溢出和 baseline/perf 失败路径扰动脚本 | WSL2 全量采集器测试 23/23 通过。WSL2 与 Orin 真实 ring 仍受 tracepoint 或 perf 权限限制，真实事件流与业务负载扰动待具备能力的 Linux 设备补测 |
 | **M15　稳定性与发布评审** | 组合故障、WSL2 长稳、Orin 高速负载对照、依赖材料、安装包与升级兼容 | 按后端和平台给出支持矩阵、实测时长、开销与限制，发布清单中不混入未验证能力 |
 
 ### 阶段之间的依赖

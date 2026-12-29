@@ -126,6 +126,51 @@ bool parseTraceSwitchLine(std::string_view line, SchedulerSwitch &out) {
     return true;
 }
 
+bool parsePerfSamplePayload(std::string_view payload, uint32_t fallback_cpu, SchedulerSwitch &out) {
+    constexpr size_t fixed_size = 4 + 4 + 8 + 4 + 4 + 4;
+    if (payload.size() < fixed_size || payload.size() > (1u << 20)) return false;
+    const auto *bytes = reinterpret_cast<const unsigned char *>(payload.data());
+    size_t at = 0;
+    uint32_t pid = 0, tid = 0, cpu = fallback_cpu, unused = 0, raw_size = 0;
+    uint64_t timestamp = 0;
+    std::memcpy(&pid, bytes + at, sizeof(pid)); at += sizeof(pid);
+    std::memcpy(&tid, bytes + at, sizeof(tid)); at += sizeof(tid);
+    std::memcpy(&timestamp, bytes + at, sizeof(timestamp)); at += sizeof(timestamp);
+    std::memcpy(&cpu, bytes + at, sizeof(cpu)); at += sizeof(cpu);
+    std::memcpy(&unused, bytes + at, sizeof(unused)); at += sizeof(unused);
+    std::memcpy(&raw_size, bytes + at, sizeof(raw_size)); at += sizeof(raw_size);
+    (void)pid; (void)tid; (void)unused;
+    if (at > payload.size() || raw_size < 64 || raw_size > payload.size() - at ||
+        cpu > static_cast<uint32_t>(std::numeric_limits<int>::max())) return false;
+    const auto *raw = bytes + at;
+    const auto text = [&](size_t offset) {
+        const auto *begin = reinterpret_cast<const char *>(raw + offset);
+        return std::string(begin, strnlen(begin, 16));
+    };
+    out = SchedulerSwitch{};
+    out.timestamp_ns = timestamp;
+    out.cpu = static_cast<int>(cpu);
+    std::memcpy(&out.prev_pid, raw + 24, sizeof(out.prev_pid));
+    std::memcpy(&out.next_pid, raw + 56, sizeof(out.next_pid));
+    out.prev_comm = text(8);
+    out.next_comm = text(40);
+    return true;
+}
+
+bool parsePerfLostRecord(std::string_view record, uint64_t &lost_count) {
+    if (record.size() < sizeof(perf_event_header)) return false;
+    perf_event_header header{};
+    std::memcpy(&header, record.data(), sizeof(header));
+    if (header.type != PERF_RECORD_LOST || header.size < sizeof(header) ||
+        header.size > record.size()) return false;
+    lost_count = 0;
+    if (header.size >= sizeof(header) + 16) {
+        std::memcpy(&lost_count, record.data() + sizeof(header) + 8, sizeof(lost_count));
+    }
+    if (lost_count == 0) lost_count = 1;
+    return true;
+}
+
 SchedulerSampler::SchedulerSampler(SchedulerMode mode) {
     setup(mode);
 }
@@ -417,7 +462,7 @@ void SchedulerSampler::drainPerf(SchedulerData &out) {
             perf_event_header header{};
             if (head-tail<sizeof(header)) { ++out.parse_errors; tail=head; break; }
             copy(tail,&header,sizeof(header));
-            if (header.size<sizeof(header) || header.size>ring.data_size || tail+header.size>head) {
+            if (header.size<sizeof(header) || header.size>ring.data_size || header.size>head-tail) {
                 ++out.parse_errors; tail=head; break;
             }
             std::vector<unsigned char> record(header.size);
@@ -425,50 +470,28 @@ void SchedulerSampler::drainPerf(SchedulerData &out) {
             tail+=header.size;
             if (header.type==PERF_RECORD_LOST) {
                 uint64_t lost=0;
-                if (record.size()>=sizeof(header)+16) std::memcpy(&lost,record.data()+sizeof(header)+8,sizeof(lost));
-                out.lost_events+=lost?lost:1;
+                const std::string_view recordView(reinterpret_cast<const char *>(record.data()), record.size());
+                if (parsePerfLostRecord(recordView,lost)) out.lost_events+=lost;
+                else ++out.parse_errors;
                 continue;
             }
             if (header.type!=PERF_RECORD_SAMPLE) continue;
             const auto *payload=record.data()+sizeof(header);
             const size_t payloadSize=record.size()-sizeof(header);
-            // PERF_SAMPLE_TID, TIME, CPU and RAW in the order requested by
-            // setupPerf. On the supported 64-bit targets, sched_switch RAW
-            // starts with the four common trace_entry fields, followed by
-            // prev_comm[16], prev_pid, prev_prio, prev_state[8],
-            // next_comm[16], next_pid and next_prio.
-            if (payloadSize<4+4+8+4+4+4 || payloadSize>1<<20) { ++out.parse_errors; continue; }
-            size_t at=0;
-            uint32_t pid=0,tid=0,cpu=ring.cpu,unused=0,rawSize=0;
-            uint64_t timestamp=0;
-            std::memcpy(&pid,payload+at,4); at+=4;
-            std::memcpy(&tid,payload+at,4); at+=4;
-            std::memcpy(&timestamp,payload+at,8); at+=8;
-            std::memcpy(&cpu,payload+at,4); at+=4;
-            std::memcpy(&unused,payload+at,4); at+=4;
-            (void)pid; (void)tid; (void)unused;
-            std::memcpy(&rawSize,payload+at,4); at+=4;
-            if (rawSize<64 || at+rawSize>payloadSize) { ++out.parse_errors; continue; }
-            const auto *raw=payload+at;
-            const auto text=[&](size_t offset) {
-                const auto *begin=reinterpret_cast<const char *>(raw+offset);
-                const auto length=strnlen(begin,16);
-                return std::string(begin,length);
-            };
-            uint32_t prevPid=0,nextPid=0;
-            std::memcpy(&prevPid,raw+24,4);
-            std::memcpy(&nextPid,raw+56,4);
-            const auto prevComm=text(8),nextComm=text(40);
+            SchedulerSwitch change;
+            if (!parsePerfSamplePayload(std::string_view(reinterpret_cast<const char *>(payload),payloadSize),ring.cpu,change)) {
+                ++out.parse_errors;
+                continue;
+            }
             ++out.events_seen;
             auto &active=ring.active;
-            if (active.tid && timestamp>=active.start_ns && out.events.size()<max_events)
-                out.events.push_back({active.start_ns,timestamp,active.tid,active.tid,cpu,active.comm,"running","perf:sched_switch"});
-            else if (active.tid && timestamp<active.start_ns) ++out.parse_errors;
-            active.start_ns=timestamp;
-            active.tid=nextPid;
-            active.comm=nextComm;
-            (void)prevPid;
-            (void)prevComm;
+            if (active.tid && change.timestamp_ns>=active.start_ns && out.events.size()<max_events)
+                out.events.push_back({active.start_ns,change.timestamp_ns,active.tid,active.tid,
+                                      static_cast<uint32_t>(change.cpu),active.comm,"running","perf:sched_switch"});
+            else if (active.tid && change.timestamp_ns<active.start_ns) ++out.parse_errors;
+            active.start_ns=change.timestamp_ns;
+            active.tid=change.next_pid;
+            active.comm=std::move(change.next_comm);
         }
         __atomic_store_n(&meta->data_tail,tail,__ATOMIC_RELEASE);
         if (out.events.size()>=max_events) ++out.lost_events;
@@ -487,6 +510,13 @@ SchedulerData SchedulerSampler::sample() {
         drain(out);
         updateOverrun(out);
     } else return out;
+    if (!perf_rings_.empty() && out.events.size() > 1) {
+        std::stable_sort(out.events.begin(),out.events.end(),[](const auto &left,const auto &right) {
+            if (left.start_ns != right.start_ns) return left.start_ns < right.start_ns;
+            if (left.end_ns != right.end_ns) return left.end_ns < right.end_ns;
+            return left.cpu < right.cpu;
+        });
+    }
     lost_total_ += out.lost_events;
     parse_total_ += out.parse_errors;
     events_total_ += out.events_seen;

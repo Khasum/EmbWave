@@ -123,6 +123,9 @@ if(BUILD_TESTING)
                  "${CMAKE_CURRENT_SOURCE_DIR}/../tests/collector_live.py" $<TARGET_FILE:embwave-collector>
                  --timeouts)
         set_tests_properties(collector_timeout PROPERTIES TIMEOUT 25)
+        add_test(NAME collector_perf_ring_impact COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/perf_ring_impact.py" $<TARGET_FILE:embwave-collector> --count 3 --interval-ms 500)
+        set_tests_properties(collector_perf_ring_impact PROPERTIES TIMEOUT 20 LABELS performance)
         add_test(NAME collector_condition_capture_benchmark_json COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/condition_capture_benchmark.py"
             $<TARGET_FILE:condition_capture_benchmark>)

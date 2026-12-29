@@ -46,6 +46,13 @@ struct SchedulerData {
 // can be tested without requiring tracefs or elevated privileges.
 bool parseTraceSwitchLine(std::string_view line, SchedulerSwitch &out);
 
+// Parse one PERF_SAMPLE_TID/TIME/CPU/RAW payload for a sched_switch tracepoint.
+// This public helper is deterministic and can be tested with synthetic records.
+bool parsePerfSamplePayload(std::string_view payload, uint32_t fallback_cpu, SchedulerSwitch &out);
+
+// Decode the payload of a PERF_RECORD_LOST record. A zero kernel count is treated as one.
+bool parsePerfLostRecord(std::string_view record, uint64_t &lost_count);
+
 class SchedulerSampler {
 public:
     explicit SchedulerSampler(SchedulerMode mode = SchedulerMode::Off);
