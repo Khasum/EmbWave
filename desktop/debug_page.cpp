@@ -2,6 +2,7 @@
 #include "debug_recovery.h"
 #include "fast_history.h"
 #include "point_panel.h"
+#include "resource_track_panel.h"
 #include "source_view.h"
 
 #include <QApplication>
@@ -128,6 +129,7 @@ struct DebugPage::Impl : QObject {
     SourceView *source=new SourceView;
     QTabWidget *side=named(new QTabWidget,"debugSideTabs");
     QTabWidget *lower=named(new QTabWidget,"debugDataTabs");
+    ResourceTrackPanel *resources=named(new ResourceTrackPanel,"debugResourceTracks");
     std::unique_ptr<PointPanel> point;
     QComboBox *targets=named(new QComboBox,"debugTarget");
     QPushButton *open=named(new QPushButton("连接进程"),"debugOpen");
@@ -196,6 +198,7 @@ struct DebugPage::Impl : QObject {
         addDock("debugSourceDock","源码   /   指令映射",source,Qt::LeftDockWidgetArea);
         side->addTab(watchPane(),"Watch · 周期采样");
         lower->addTab(scopePane(),"示波器");
+        lower->addTab(resources,"系统资源");
         point=std::make_unique<PointPanel>(source,side,lower);
         point->configure=[this](SshConfig &cfg) {
             return owner && owner->device().sessionId==connectionId && owner->debugConfig(key,cfg);
@@ -324,6 +327,7 @@ struct DebugPage::Impl : QObject {
         }
         force=force || device!=s;
         device=s;
+        resources->refresh(s?s->device():Device{});
         open->setEnabled(s && s->device().online);
         if (!s) {
             targets->clear();
@@ -801,6 +805,7 @@ struct DebugPage::Impl : QObject {
             connection.reset();
             controls();
         }
+        if (owner) resources->refresh(owner->device());
         if (!connection && !owner && recoveryPending) attemptRecovery();
         if (ended || !feed) return;
         QList<QByteArray> incoming;

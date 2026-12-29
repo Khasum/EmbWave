@@ -1,7 +1,7 @@
 # EmbWave 调试工作区设计与开发计划
 
 - **状态**　产品方向与界面已讨论确认，技术方案和阶段划分供开发评审。
-- **实施进度**　[M10 工作区与双平台实测](m10-workspace.md) · [M10 周期采样与扰动](m10-performance.md) · [M12.2 双帧比较](m122-double-frame-comparison.md) · [M13.1 录制基础层](m131-recording.md) · [M13.2 条件捕获核心](m132-conditional-capture.md) · [M14.1 批量分析与源码溯源](m141-batch-analysis.md)。下文保留设计基线和后续阶段目标。
+- **实施进度**　[M10 工作区与双平台实测](m10-workspace.md) · [M10 周期采样与扰动](m10-performance.md) · [M12.2 双帧比较](m122-double-frame-comparison.md) · [M13.1 录制基础层](m131-recording.md) · [M13.2 条件捕获核心](m132-conditional-capture.md) · [M14.1 批量分析与源码溯源](m141-batch-analysis.md) · [M14.2 系统资源与时间域](m142-system-tracks.md)。下文保留设计基线和后续阶段目标。
 - **M12.2 进度**　已完成 [M11.0 硬件可行性](m11-hardware-breakpoints.md)、[M11.1 单点事件](m111-source-points.md)、[M11.2 同步快照](m112-local-snapshots.md)、[M11.3 多采集点](m113-multipoint.md)、[M11.4 同帧关联](m114-frame-correlation.md)、[M11.5 采集性能与实时性扰动评估](m115-point-impact.md)、[M12.1 连续时间线](m121-continuous-timeline.md) 和 [M12.2 双帧比较](m122-double-frame-comparison.md)。当前通过 Perf 硬件执行断点同时采集同一进程多个线程的多个位置，每点独立选择最多 8 个标量并联动 Watch 和示波器。连续视图按设备时间显示多帧阶段条，双帧对话框支持共同零点、阶段差、变量差和缺测反馈。Uprobe 后端仍为后续设计，M13.1 已接入手动录制、EWREC 增量写入、离线回放和双帧到连续时间线的联动。
 - **基线**　EmbWave 0.2.0 · M9，仓库提交 `a5317ee`，2026-12-28 整理。
 - **适用范围**　Windows x64 上位机，Linux x86_64 / ARM64 目标机，首批验证环境为 WSL2 与 Jetson Orin。
@@ -458,7 +458,7 @@ Windows 上位机
 | **M13.1　手动录制与离线回放** | 已完成 EWREC1 容器、元数据、CRC、时间索引、尾部恢复、RecordingController、菜单式手动录制、增量 flush 和活动文件前缀读取、ReplaySource、ReplayDecoder、逐块状态详情、只读 Watch 波形页、变量显示筛选、A/B 游标值与时间差、区间统计、P95/P99、窗口缩放、视窗锁定、按设备时间播放暂停与倍速、回到最新、采集点事件按时间定位、源码位置页、源码行只读预览、frame-config 封存、只读连续时间线和双帧对比。离线双帧比较会同步高亮连续时间线，关闭比较后恢复原回放状态 | 容器、控制器和回放单测覆盖正常、截断、CRC 损坏、未知版本、序号、Gap 保留、时间定位、Watch 配置、点计划、局部变量目录、PointHistory 事件解码、FrameHistory 重建、逐块状态快照、Watch 曲线页、变量菜单、A/B 游标、窗口缩放、视窗锁定、区间统计、播放暂停、P95/P99、点事件时间联动、源码预览和连续时间线渲染和双帧联动。Orin 只做短时 collector 与源点/帧链路实机核对，长时间 EWREC 录制耐久性仍待单独验收 |
 | **M13.2　条件与异常捕获** | 已完成传输无关的条件状态机、PointJson 适配器、实时 PointPanel 规则编辑、离线回放条件窗口、EWREC `ConditionJson` 块校验和显式写盘桥接，覆盖受限条件、预触发历史、后窗、单次与重复、冷却、按段冲突计数、缺值、批次时间单调校验、活动段容量上限和异常中断。采集器已加入实验性的设备侧条件缓存核心，支持能力时 PointPanel 会优先自动布防设备侧规则。设备侧 spool 支持按进程实例发现历史会话，并通过 `GET-SESSION` 显式恢复跨 collector 重启后的非空条件段。监控 Session 恢复且 ProcessKey 与 Build ID 匹配时，DebugPage 自动重建只读调试通道，采集点和 Watch 订阅需要重新确认；点通道重新准备后只自动发现一次历史 session，取回首个 session 仍由用户选择，选定后自动连续分页。新增 Qt 离屏端到端测试覆盖历史发现、明确选择 session nonce 和两页 `GET-SESSION` 自动取回 | Windows 核心、适配器、写盘、回放 UI、设备规则回执核对、实时路径编译回归、恢复身份门闩单测和 WSL2 非空历史协议回归已覆盖正常、前窗不足、重复冷却、异常中断、身份筛选与 CRC 校验。Orin ARM64 状态机单测和源点/帧链路短测通过，条件协议端到端短测因临时 fixture 的 DWARF 行映射导致 `GROUP` 被拒绝，尚未验收；历史 session 的自动选择和 Orin 10 kHz 实机复测仍待接入 |
 | **M14.1　批量分析与源码溯源** | 已完成 EWREC 重建帧的端到端与阶段批量统计、最近秩分位数、业务键和时延范围筛选、缺测/多重命中/逆序/离群筛选、回放行定位、DWARF 路径自动匹配、摘要状态、Git HEAD/分支/dirty 关联 | Windows 模型与回放界面回归通过。WSL2 采集器回归通过。Orin 仅完成 aarch64、内核和 ARM64 ELF 短时前置核对，未外推长稳 |
-| **M14.2　系统资源与调度** | 系统资源轨道、受支持设备上的 CPU 调度事件、时间域检查和精度提示 | 可区分业务经过时间与有证据的 CPU 运行区间。无调度权限不影响业务轨道 |
+| **M14.2　系统资源与调度** | 已完成系统资源轨道、CPU/内存/网络/核心/采集器指标展示、资源完整性与时间精度标记、设备/PC/RAW 时间域检查、单调性和周期缺口诊断、调度事件能力与权限状态模型 | Windows 资源页和时间域测试通过。WSL2 采集器回归通过。Orin 已确认 schedstat 可读但 sched_switch tracefs 与 perf 事件源不可用，调度轨道明确降级，不推断线程运行区间 |
 | **M15　稳定性与发布评审** | 组合故障、WSL2 长稳、Orin 高速负载对照、依赖材料、安装包与升级兼容 | 按后端和平台给出支持矩阵、实测时长、开销与限制，发布清单中不混入未验证能力 |
 
 ### 阶段之间的依赖

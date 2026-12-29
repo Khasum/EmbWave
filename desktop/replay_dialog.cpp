@@ -906,5 +906,3 @@ ReplayDialog::ReplayDialog(QString path,QWidget *parent):QDialog(parent),impl_(s
 ReplayDialog::~ReplayDialog()=default;
 
 } // namespace monitor
-
-\r\n

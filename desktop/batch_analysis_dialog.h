@@ -21,6 +21,3 @@ private:
 };
 
 } // namespace monitor
-
-
-\r\n

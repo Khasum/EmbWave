@@ -138,6 +138,9 @@ add_library(monitor_ui STATIC
     desktop/source_view.cpp
     desktop/source_index.cpp
     desktop/source_match.cpp
+    desktop/system_tracks.cpp
+    desktop/time_domain.cpp
+    desktop/resource_track_panel.cpp
     desktop/overview.cpp
     desktop/process_page.cpp
     desktop/dashboard_model.cpp
@@ -283,6 +286,15 @@ if(BUILD_TESTING)
     add_executable(source_match_test tests/source_match_test.cpp)
     target_link_libraries(source_match_test PRIVATE monitor_ui Qt6::Core)
     add_test(NAME source_match COMMAND source_match_test)
+    add_executable(system_tracks_test tests/system_tracks_test.cpp)
+    target_link_libraries(system_tracks_test PRIVATE monitor_ui Qt6::Core)
+    add_test(NAME system_tracks COMMAND system_tracks_test)
+    add_executable(time_domain_test tests/time_domain_test.cpp)
+    target_link_libraries(time_domain_test PRIVATE monitor_ui Qt6::Core)
+    add_test(NAME time_domain COMMAND time_domain_test)
+    add_executable(resource_track_panel_test tests/resource_track_panel_test.cpp)
+    target_link_libraries(resource_track_panel_test PRIVATE monitor_ui Qt6::Widgets)
+    add_test(NAME resource_track_panel COMMAND resource_track_panel_test -platform offscreen)
     add_executable(watch_chart_test tests/watch_chart_test.cpp)
     target_link_libraries(watch_chart_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME watch_chart COMMAND watch_chart_test -platform offscreen)
