@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M15 release layout, architecture and compatibility checks.
+"""M16 release layout, architecture and compatibility checks.
 
 This check does not execute target ELF files. It validates the source version
 contract, optional Linux collector artifacts, CMake install output, and the
@@ -54,7 +54,7 @@ def source_contract(root):
     }
 
 
-def elf_contract(path, expected):
+def elf_contract(path, expected, require_libdw=False):
     data = Path(path).read_bytes()
     if len(data) < 20 or data[:4] != b"\x7fELF":
         raise RuntimeError(f"{path} is not an ELF file")
@@ -64,10 +64,13 @@ def elf_contract(path, expected):
     actual = ARCHES.get(machine)
     if actual != expected:
         raise RuntimeError(f"{path} architecture is {actual or machine}, expected {expected}")
-    return {"path": str(path), "architecture": actual, "bytes": len(data)}
+    has_libdw = b"libdw.so.1" in data
+    if require_libdw and not has_libdw:
+        raise RuntimeError(f"{path} does not contain the libdw capability marker")
+    return {"path": str(path), "architecture": actual, "bytes": len(data), "libdw": has_libdw}
 
 
-def manifest_contract(package):
+def manifest_contract(package, require_libdw=False):
     manifest = package / "SHA256SUMS"
     if not manifest.is_file():
         raise RuntimeError(f"missing package manifest {manifest}")
@@ -92,6 +95,11 @@ def manifest_contract(package):
         actual = hashlib.sha256(path.read_bytes()).hexdigest()
         if actual != expected:
             raise RuntimeError(f"checksum mismatch: {relative}")
+        if require_libdw and relative in {
+            "collectors/linux-arm64/embwave-collector",
+            "collectors/linux-x86_64/embwave-collector",
+        } and b"libdw.so.1" not in path.read_bytes():
+            raise RuntimeError(f"{relative} does not contain the libdw capability marker")
         checked += 1
     actual_files = {
         path.relative_to(package).as_posix()
@@ -119,20 +127,22 @@ def main():
     parser.add_argument("--arm64-collector", type=Path)
     parser.add_argument("--install-prefix", type=Path)
     parser.add_argument("--package-dir", type=Path)
+    parser.add_argument("--require-libdw", action="store_true",
+                        help="require both collector ELF files to advertise libdw support")
     args = parser.parse_args()
     root = args.root.resolve()
     report = {"schema_version": 1, "root": str(root), "source": source_contract(root)}
     artifacts = []
     if args.x86_collector:
-        artifacts.append(elf_contract(args.x86_collector.resolve(), "x86_64"))
+        artifacts.append(elf_contract(args.x86_collector.resolve(), "x86_64", args.require_libdw))
     if args.arm64_collector:
-        artifacts.append(elf_contract(args.arm64_collector.resolve(), "aarch64"))
+        artifacts.append(elf_contract(args.arm64_collector.resolve(), "aarch64", args.require_libdw))
     if artifacts:
         report["collectors"] = artifacts
     if args.install_prefix:
         report["install"] = install_contract(args.install_prefix.resolve())
     if args.package_dir:
-        report["package"] = manifest_contract(args.package_dir.resolve())
+        report["package"] = manifest_contract(args.package_dir.resolve(), args.require_libdw)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     return 0
 

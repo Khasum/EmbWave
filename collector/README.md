@@ -1,6 +1,6 @@
-# embwave-collector · M12.2
+# embwave-collector · M16
 
-**M12.2 双帧比较配套采集器。** 桌面端与采集器均为 0.8.1。在仓库根目录启用 `EMBWAVE_TEST_HW_BREAKPOINTS=ON` 并开启测试，额外构建单线程定时样例 `point-impact` 和双线程 TCP 回环样例 `point-tcp`。这两个程序仅用于测试，不随上位机部署。详见[实测数据和复现命令](../docs/m115-point-impact.md)。
+**M16 正式发布配套采集器。** 桌面端与采集器均为 0.8.1。在仓库根目录启用 `EMBWAVE_TEST_HW_BREAKPOINTS=ON` 并开启测试，额外构建单线程定时样例 `point-impact` 和双线程 TCP 回环样例 `point-tcp`。这两个程序仅用于测试，不随上位机部署。详见[实测数据和复现命令](../docs/m115-point-impact.md)。
 
 **M11.4 帧关联。** 上位机用已有的命中时间、点编号和所选变量进行同帧分析。关联操作在 PC 上完成，无需新增协议或设备端轮询。三线程样例为 `point-frames`。详见[使用步骤](../docs/user-guide.md#46-按帧号查看跨线程阶段耗时)和[双平台实测](../docs/m114-frame-correlation.md)。
 
