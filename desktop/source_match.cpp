@@ -107,7 +107,18 @@ MatchResult matchFile(const QString &sourcePath, const QByteArray &expectedDiges
         return result;
     }
 
-    const QString relFromBuild = monitor::source::relative(cleanSource, buildRoot);
+    QString relFromBuild = buildRoot.trimmed().isEmpty()
+        ? QString() : monitor::source::relative(cleanSource, buildRoot);
+    // A replay may omit the compile root. Prefer preserving the path relative
+    // to the selected checkout when DWARF already points into that checkout,
+    // then fall back to a bounded suffix search below.
+    if (relFromBuild.isEmpty()) {
+        const QString prefix = root == "/" ? root : root + "/";
+        if (cleanSource.startsWith(prefix))
+            relFromBuild = cleanSource.mid(prefix.size());
+        else
+            relFromBuild = cleanSource.section('/', -3);
+    }
     if (relFromBuild.isEmpty()) {
         result.status = MatchStatus::invalidPath;
         result.reason = QStringLiteral("源码不在构建根目录内");

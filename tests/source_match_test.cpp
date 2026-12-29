@@ -46,6 +46,10 @@ int main(int argc, char **argv)
     CHECK(noDigest.status == source::MatchStatus::matchedWithoutChecksum);
     CHECK(noDigest.matched());
 
+    auto inferredRoot = source::matchFile("/build/src/demo.cpp", digest, {}, temp.path());
+    CHECK(inferredRoot.status == source::MatchStatus::matched);
+    CHECK(inferredRoot.localPath == QFileInfo(local).canonicalFilePath());
+
     auto stale = source::matchFile("/build/src/demo.cpp", QByteArray(16, '\x01'), "/build", temp.path());
     CHECK(stale.status == source::MatchStatus::checksumMismatch);
     CHECK(!stale.matched());
