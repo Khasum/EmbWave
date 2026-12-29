@@ -4,6 +4,7 @@
 
 #include "mounts.h"
 #include "process.h"
+#include "scheduler.h"
 #include "system.h"
 
 namespace embwave {
@@ -28,18 +29,21 @@ struct Snapshot {
     SystemSample system;
     ProcessScan tasks;
     MountScan storage;
+    SchedulerData scheduler;
 };
 
 uint64_t monotonicNs();
 
 class Sampler {
 public:
-    explicit Sampler(uint32_t interval_ms, bool managed = false, bool system_only = false);
+    explicit Sampler(uint32_t interval_ms, bool managed = false, bool system_only = false,
+                     SchedulerMode scheduler_mode = SchedulerMode::Off);
     const Snapshot& sample(uint64_t skipped_intervals, const PathTargets& paths = {});
 private:
     Snapshot data_;
     SystemSampler system_;
     ProcessSampler processes_;
+    SchedulerSampler scheduler_;
     bool system_only_;
 };
 

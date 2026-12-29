@@ -70,8 +70,9 @@ Host probeHost() {
 
 } // namespace
 
-Sampler::Sampler(uint32_t interval_ms, bool managed, bool system_only)
-    : data_{}, processes_(sysconf(_SC_CLK_TCK), sysconf(_SC_PAGESIZE)), system_only_(system_only) {
+Sampler::Sampler(uint32_t interval_ms, bool managed, bool system_only, SchedulerMode scheduler_mode)
+    : data_{}, processes_(sysconf(_SC_CLK_TCK), sysconf(_SC_PAGESIZE)), scheduler_(scheduler_mode),
+      system_only_(system_only) {
     data_.host = probeHost();
     data_.pid = static_cast<uint32_t>(getpid());
     data_.interval_ms = interval_ms;
@@ -90,6 +91,7 @@ const Snapshot& Sampler::sample(uint64_t skipped_intervals, const PathTargets& p
     s.monotonic_ns = now;
     s.skipped_intervals = skipped_intervals;
     s.system = system_.sample(now);
+    s.scheduler = scheduler_.sample();
     s.thread_count = 0;
     s.rss_bytes.reset();
     s.cpu_pct.reset();

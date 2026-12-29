@@ -38,7 +38,7 @@ void handleSignals() {
 
 constexpr char help[] =
     "Usage: embwave-collector [--format jsonl|protobuf] [--count N] [--interval-ms N]\n"
-    "                         [--managed] [--system-only]\n"
+    "                         [--managed] [--system-only] [--scheduler off|auto|tracefs|perf]\n"
     "       embwave-collector --watch PID START_TICKS BOOT_ID\n"
     "       embwave-collector --watch-info PID START_TICKS BOOT_ID\n"
     "       embwave-collector --point PID START_TICKS BOOT_ID\n"
@@ -59,6 +59,7 @@ constexpr char help[] =
     "  Interval: 500..5000 ms (default 1000). The first sample establishes baselines.\n"
     "  --managed: exit on stdin EOF, STOP, or 15 s without a PING line.\n"
     "  --system-only: skip process enumeration and paths, retain collector statistics.\n"
+    "  --scheduler: optional CPU sched_switch events. Default off; auto/tracefs use tracefs.\n"
     "  PATHS [PID:START_TICKS ...] replaces the managed path list (up to 16 entries).\n"
     "  Protobuf: uint32 big-endian length + embwave.v1.Snapshot, max 16 MiB.\n";
 
@@ -246,6 +247,7 @@ int run(int argc, char** argv) {
     uint32_t interval_ms = 1000, count = 1;
     Format format = Format::JsonLines;
     bool managed = false, system_only = false;
+    SchedulerMode scheduler_mode = SchedulerMode::Off;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--managed") { managed = true; continue; }
@@ -256,6 +258,10 @@ int run(int argc, char** argv) {
         const std::string_view value = argv[i];
         if (arg == "--count") count = number(value);
         else if (arg == "--interval-ms") interval_ms = number(value);
+        else if (arg == "--scheduler" && value == "off") scheduler_mode = SchedulerMode::Off;
+        else if (arg == "--scheduler" && value == "auto") scheduler_mode = SchedulerMode::Auto;
+        else if (arg == "--scheduler" && value == "tracefs") scheduler_mode = SchedulerMode::Tracefs;
+        else if (arg == "--scheduler" && value == "perf") scheduler_mode = SchedulerMode::Perf;
         else if (arg == "--format" && value == "protobuf") format = Format::Protobuf;
         else if (arg == "--format" && value == "jsonl") format = Format::JsonLines;
         else throw std::invalid_argument("unknown option or format");
@@ -268,7 +274,7 @@ int run(int argc, char** argv) {
     handleSignals();
     Control control(managed);
     Output output;
-    Sampler sampler(interval_ms, managed, system_only);
+    Sampler sampler(interval_ms, managed, system_only, scheduler_mode);
     const uint64_t period = interval_ms * 1000000ULL;
     uint64_t next = monotonicNs(), skipped = 0;
     for (uint64_t i = 0; !stopping && (!count || i < count); ++i) {

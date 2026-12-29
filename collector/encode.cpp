@@ -305,6 +305,31 @@ std::string encode(const Snapshot& s, Format format) {
         w.field(10, "disabled", d.disabled);
         w.field(11, "self_missing", d.self_missing);
     });
+    // Keep the field absent for the default off mode so older consumers see
+    // byte-for-byte compatible snapshots. Capability diagnostics are present
+    // when a scheduler backend was explicitly requested.
+    if (s.scheduler.backend != "off") out.object(27, "scheduler", [&](Message& w) {
+        const auto& scheduler = s.scheduler;
+        w.text(1, "backend", scheduler.backend);
+        w.field(2, "supported", scheduler.supported);
+        w.field(3, "permission_denied", scheduler.permission_denied);
+        w.field(4, "lost_events", scheduler.lost_events);
+        w.field(5, "parse_errors", scheduler.parse_errors);
+        w.field(6, "events_seen", scheduler.events_seen);
+        w.rows(7, "events", scheduler.events, [](Message& e, const SchedulerEvent& event) {
+            e.field(1, "start_ns", event.start_ns);
+            e.field(2, "end_ns", event.end_ns);
+            e.field(3, "pid", event.pid);
+            e.field(4, "tid", event.tid);
+            e.field(5, "cpu", event.cpu);
+            e.text(6, "comm", event.comm);
+            e.text(7, "state", event.state);
+            e.text(8, "source", event.source);
+        });
+        w.text(8, "status", scheduler.status);
+    });
+    // Keep the optional RAW clock as the final field so the byte-level
+    // compatibility fixture can compare the old payload prefix.
     out.field(26, "monotonic_raw_ns", s.monotonic_raw_ns);
 
     auto payload = out.finish();
