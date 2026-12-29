@@ -219,6 +219,7 @@ struct FramePanel::Impl {
     QPushButton *next=named(new QPushButton("下一帧 ›"),"frameNext");
     QPushButton *follow=named(new QPushButton("跟随最新"),"frameFollow");
     QPushButton *timelineMode=named(new QPushButton("连续时间线"),"frameTimelineMode");
+    QPushButton *trackMode=named(new QPushButton("线程轨道"),"frameTrackMode");
     QPushButton *compare=named(new QPushButton("双帧对比…"),"frameCompare");
     QCheckBox *abnormal=named(new QCheckBox("仅异常帧"),"frameAbnormal");
     QLineEdit *filter=named(new QLineEdit,"frameFind");
@@ -246,6 +247,10 @@ struct FramePanel::Impl {
         timelineMode->setCheckable(true);
         timelineMode->setToolTip("在单帧阶段图与多帧连续时间线之间切换");
         bar->addWidget(timelineMode);
+        trackMode->setCheckable(true);
+        trackMode->setEnabled(false);
+        trackMode->setToolTip("按采集点所在的线程绘制 Perfetto 风格轨道");
+        bar->addWidget(trackMode);
         compare->setToolTip("选择两帧、共同零点并查看阶段和变量差值");
         bar->addWidget(compare);
         title->setStyleSheet("font-size:15px;font-weight:600;color:palette(link)");
@@ -318,6 +323,16 @@ struct FramePanel::Impl {
         chart->framePicked=[this](quint64 id,int index){pin(id,index);};
         QObject::connect(timelineMode,&QPushButton::toggled,host,[this](bool on){
             timelineMode->setText(on?"单帧阶段图":"连续时间线");
+            trackMode->setEnabled(on);
+            if (!on && trackMode->isChecked()) {
+                const QSignalBlocker guard(trackMode);
+                trackMode->setChecked(false);
+            }
+            chart->setTrackMode(on && trackMode->isChecked());
+            render();
+        });
+        QObject::connect(trackMode,&QPushButton::toggled,host,[this](bool on){
+            chart->setTrackMode(timelineMode->isChecked() && on);
             render();
         });
         QObject::connect(compare,&QPushButton::clicked,host,[this] {
@@ -425,6 +440,18 @@ struct FramePanel::Impl {
         total->setProperty("ns",QVariant{});
         total->clear();
         if (timelineMode->isChecked()) {
+            QStringList labels;
+            for (const auto &tag:tags) {
+                const auto &track=group.tracks.at(tag);
+                auto text=tag;
+                const auto thread=track.recordedThread.isEmpty()?track.thread:track.recordedThread;
+                const auto tid=track.recordedTid>0?track.recordedTid:track.tid;
+                if (!thread.isEmpty()) text+="   ·   "+thread;
+                if (tid>0) text+=" / TID "+QString::number(tid);
+                labels.append(text);
+            }
+            chart->setTrackLabels(labels);
+            chart->setTrackMode(trackMode->isChecked());
             chart->setFrames(tags,history.window(),held?held:visible,held?lane:-1);
         } else {
             chart->setFrame(tags,row,held?lane:-1);

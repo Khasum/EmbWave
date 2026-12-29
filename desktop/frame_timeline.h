@@ -16,6 +16,11 @@ public:
     // copied so the view remains stable while the live history is appended.
     void setFrames(const QStringList &tags,const QList<FrameRow> &rows,
                    quint64 selectedId,int selectedLane);
+    // Optional Perfetto-like track labels. The index matches the stage index
+    // in tags and is intentionally presentation-only metadata.
+    void setTrackLabels(const QStringList &labels);
+    void setTrackMode(bool on);
+    bool trackMode() const {return trackMode_;}
     std::function<void(int)> picked;
     std::function<void(quint64,int)> framePicked;
 
@@ -26,14 +31,18 @@ protected:
 
 private:
     void paintContinuous(QPainter &);
+    void paintTracks(QPainter &);
     enum class Mode { Single, Continuous };
     Mode mode_=Mode::Single;
     QStringList tags_;
+    QStringList trackLabels_;
     FrameRow frame_;
     QList<FrameRow> frames_;
     quint64 selectedId_=0;
     int selected_=-1,first_=1,visible_=0;
     int frameFirst_=0,frameVisible_=0;
+    bool trackMode_=false;
+    int trackFirst_=0,trackVisible_=0;
     QList<QPair<QRectF,int>> targets_;
     QList<QPair<QRectF,QPair<quint64,int>>> frameTargets_;
 };

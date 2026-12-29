@@ -186,7 +186,8 @@ int main(int argc,char **argv) {
     auto *events=page.findChild<QTableView*>("pointTable");
     auto *prev=button("framePrev"),*next=button("frameNext"),*follow=button("frameFollow");
     auto *timelineMode=button("frameTimelineMode");
-    CHECK(list && stages && total && scope && events && prev && next && follow && timelineMode);
+    auto *trackMode=button("frameTrackMode");
+    CHECK(list && stages && total && scope && events && prev && next && follow && timelineMode && trackMode);
     auto completeRow=[&](){
         if (running()!=4 || !list->isVisible()) return -1;
         for (int row=7;row+1<list->topLevelItemCount();++row) {
@@ -201,6 +202,11 @@ int main(int argc,char **argv) {
     stage="render continuous timeline";
     timelineMode->click();
     CHECK(timelineMode->isChecked() && timelineMode->text()=="单帧阶段图");
+    CHECK(trackMode->isEnabled());
+    trackMode->click();
+    CHECK(trackMode->isChecked());
+    trackMode->click();
+    CHECK(!trackMode->isChecked());
     QTest::qWait(120);
     timelineMode->click();
     CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");

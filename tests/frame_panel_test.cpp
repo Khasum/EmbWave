@@ -67,7 +67,8 @@ int main(int argc,char **argv) {
     auto *stages=panel.findChild<QTreeWidget*>("frameStages");
     auto *total=panel.findChild<QLabel*>("frameTotal");
     auto *timelineMode=panel.findChild<QPushButton*>("frameTimelineMode");
-    CHECK(stages && total && timelineMode);
+    auto *trackMode=panel.findChild<QPushButton*>("frameTrackMode");
+    CHECK(stages && total && timelineMode && trackMode && !trackMode->isEnabled());
     CHECK(send("D",133001) && send("B",32001) && send("A",1));
     CHECK(panel.locate("B",1) && selected==1 && tag=="B");
     CHECK(total->property("ns").toULongLong()==133000);
@@ -75,8 +76,12 @@ int main(int argc,char **argv) {
     CHECK(send("C",118001) && panel.locate("C",1));
     timelineMode->click();
     CHECK(timelineMode->isChecked() && timelineMode->text()=="单帧阶段图");
+    CHECK(trackMode->isEnabled());
+    trackMode->click();
+    CHECK(trackMode->isChecked());
     timelineMode->click();
     CHECK(!timelineMode->isChecked() && timelineMode->text()=="连续时间线");
+    CHECK(!trackMode->isEnabled() && !trackMode->isChecked());
     CHECK(stages->topLevelItem(2)->data(4,Qt::UserRole).toULongLong()==86000);
     CHECK(send("C",118001));
     panel.refresh(true);

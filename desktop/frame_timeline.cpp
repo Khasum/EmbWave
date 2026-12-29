@@ -47,11 +47,25 @@ void FrameTimeline::setFrames(const QStringList &tags,const QList<FrameRow> &row
                               quint64 selectedId,int selectedLane) {
     mode_=Mode::Continuous;
     if (tags!=tags_ || rows.size()!=frames_.size()) frameFirst_=0;
+    if (tags!=tags_) trackFirst_=0;
     tags_=tags;
     frames_=rows;
     selectedId_=selectedId;
     selected_=selectedLane;
     frameTargets_.clear();
+    update();
+}
+
+void FrameTimeline::setTrackLabels(const QStringList &labels) {
+    if (trackLabels_==labels) return;
+    trackLabels_=labels;
+    update();
+}
+
+void FrameTimeline::setTrackMode(bool on) {
+    if (trackMode_==on) return;
+    trackMode_=on;
+    trackFirst_=0;
     update();
 }
 
@@ -204,6 +218,10 @@ void FrameTimeline::paintEvent(QPaintEvent *) {
 }
 
 void FrameTimeline::paintContinuous(QPainter &p) {
+    if (trackMode_) {
+        paintTracks(p);
+        return;
+    }
     const auto pal=palette();
     const bool dark=pal.base().color().lightness()<128;
     const auto muted=pal.placeholderText().color(),grid=pal.mid().color();
@@ -319,6 +337,109 @@ void FrameTimeline::paintContinuous(QPainter &p) {
     }
 }
 
+void FrameTimeline::paintTracks(QPainter &p) {
+    const auto pal=palette();
+    const bool dark=pal.base().color().lightness()<128;
+    const auto muted=pal.placeholderText().color(),grid=pal.mid().color();
+    const auto ink=[&](int i) {
+        const auto c=FastHistory::color(i);
+        return dark?c:c.darker(175);
+    };
+    p.fillRect(rect(),pal.base());
+    p.setPen(grid);
+    p.drawRect(rect().adjusted(0,0,-1,-1));
+    frameTargets_.clear();
+    trackVisible_=0;
+    const int n=int(tags_.size());
+    if (n<2 || frames_.isEmpty()) {
+        p.setPen(muted);
+        p.drawText(rect(),Qt::AlignCenter,"等待线程轨道");
+        return;
+    }
+    quint64 low=0,high=0;
+    bool have=false;
+    for (const auto &row:frames_) for (const auto &lane:row.hits)
+        for (const auto &hit:lane) if (hit.ns) {
+            if (!have) low=high=hit.ns;
+            else {low=std::min(low,hit.ns);high=std::max(high,hit.ns);}
+            have=true;
+        }
+    if (!have) {
+        p.setPen(muted);
+        p.drawText(rect(),Qt::AlignCenter,"等待有效设备时间");
+        return;
+    }
+    const auto span=high-low;
+    const auto fm=p.fontMetrics();
+    const int left=std::max(178,fm.horizontalAdvance("worker / TID 000000")+18);
+    const int top=fm.height()+12,bottom=height()-fm.height()-5,right=width()-18;
+    const int rowHeight=std::max(22,fm.height()+9);
+    if (bottom<=top || right<=left) return;
+    trackVisible_=std::clamp((bottom-top)/rowHeight,1,n);
+    trackFirst_=std::clamp(trackFirst_,0,n-trackVisible_);
+    const auto at=[&](quint64 ns) {
+        return left+(span?double(ns-low)*(right-left)/double(span):0.0);
+    };
+    const auto relative=[&](quint64 ns){return ns<low?"−"+us(low-ns):us(ns-low);};
+    p.setPen(muted);
+    p.drawText(QRectF(0,0,left-5,top),Qt::AlignCenter,"线程 / 阶段");
+    p.drawText(QRectF(0,bottom,left-5,height()-bottom),Qt::AlignCenter,
+               trackVisible_==n?"μs":QString("%1–%2/%3")
+                   .arg(trackFirst_+1).arg(trackFirst_+trackVisible_).arg(n));
+    p.setPen(grid);
+    p.drawLine(left,top,left,bottom);
+    p.drawLine(left,top,right,top);
+    p.drawLine(left,bottom,right,bottom);
+    const int labelWidth=std::max(64,fm.horizontalAdvance(relative(high))+18);
+    const int ticks=span?std::min<int>(8,std::max(1,(right-left)/labelWidth)):1;
+    for (int j=0;j<=ticks;++j) {
+        const auto value=low+(span/ticks)*j+(span%ticks)*j/ticks;
+        const int x=qRound(at(value));
+        p.setPen(tint(grid,165));
+        p.drawLine(x,top,x,bottom+3);
+        const auto text=relative(value);
+        const int w=fm.horizontalAdvance(text)+4;
+        p.setPen(muted);
+        p.drawText(QRectF(std::clamp(x-w/2,left-2,right-w),bottom+3,w,fm.height()),
+                   Qt::AlignCenter,text);
+    }
+    p.setRenderHint(QPainter::Antialiasing);
+    for (int k=0;k<trackVisible_;++k) {
+        const int stage=trackFirst_+k;
+        const double y=top+k*rowHeight;
+        const QRectF whole(1,y,width()-2,rowHeight);
+        if (selected_==stage) p.fillRect(whole,tint(pal.highlight().color(),28));
+        const auto label=trackLabels_.value(stage,tags_.value(stage));
+        p.setPen(selected_==stage?pal.highlight().color():pal.text().color());
+        p.drawText(QRectF(4,y,left-8,rowHeight),Qt::AlignVCenter|Qt::AlignLeft,label);
+        p.setPen(tint(grid,130));
+        p.drawLine(left,y+rowHeight,right,y+rowHeight);
+        // Keep a label hit target for the selected frame. It lets the user
+        // move from a thread track into the existing Watch/source linkage.
+        if (selectedId_) frameTargets_.append({QRectF(1,y,left-2,rowHeight),{selectedId_,stage}});
+        for (const auto &row:frames_) {
+            if (stage>=row.hits.size() || row.hits.at(stage).size()!=1) continue;
+            const auto &hit=row.hits.at(stage).front();
+            quint64 end=hit.ns;
+            if (stage+1<row.hits.size() && row.hits.at(stage+1).size()==1)
+                end=row.hits.at(stage+1).front().ns;
+            if (end<hit.ns) continue;
+            const double x1=at(hit.ns),x2=at(end);
+            const double bar=std::max(5.0,std::min(13.0,rowHeight-7.0));
+            const double ybar=y+(rowHeight-bar)/2;
+            const bool active=row.id==selectedId_;
+            const auto color=ink(stage);
+            p.setPen(QPen(color,active?2.0:1.0));
+            p.setBrush(tint(color,active?180:105));
+            if (x2-x1<1) p.drawLine(QPointF(x1,ybar),QPointF(x1,ybar+bar));
+            else p.drawRect(QRectF(x1,ybar,std::max(1.0,x2-x1),bar));
+            frameTargets_.append({QRectF(std::min(x1,x2)-4,y,
+                                         std::max(8.0,std::abs(x2-x1)+8),rowHeight),
+                                  {row.id,stage}});
+        }
+    }
+}
+
 void FrameTimeline::mousePressEvent(QMouseEvent *e) {
     if (e->button()==Qt::LeftButton && mode_==Mode::Continuous && framePicked) {
         for (auto it=frameTargets_.crbegin();it!=frameTargets_.crend();++it)
@@ -337,6 +458,15 @@ void FrameTimeline::mousePressEvent(QMouseEvent *e) {
 
 void FrameTimeline::wheelEvent(QWheelEvent *e) {
     if (mode_==Mode::Continuous) {
+        if (trackMode_) {
+            if (!trackVisible_ || trackVisible_>=tags_.size() || !e->angleDelta().y())
+                return e->ignore();
+            trackFirst_=std::clamp(trackFirst_+(e->angleDelta().y()>0?-1:1),0,
+                                   int(tags_.size())-trackVisible_);
+            update();
+            e->accept();
+            return;
+        }
         if (!frameVisible_ || frameVisible_>=frames_.size() || !e->angleDelta().y())
             return e->ignore();
         frameFirst_=std::clamp(frameFirst_+(e->angleDelta().y()>0?-1:1),0,

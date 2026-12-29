@@ -1,20 +1,20 @@
 # M12.1 连续时间线
 
-EmbWave 0.8.0 · 连续多帧业务时间线 · Windows 优先
+EmbWave 0.8.1 · 连续多帧业务时间线 · Windows 优先
 
 ## 目标
 
 M11.4 已经能按业务键把不同线程和不同采集点组成单帧。M12.1 把保留帧放到同一个设备时间轴上，帮助定位流水线重叠、阶段长尾和缺测，同时沿用源码、Watch、示波器和事件表联动。
 
-本版支持在帧关联面板切换连续时间线和单帧阶段图。每行展示一个业务帧，横轴使用设备 CLOCK_MONOTONIC 的相对时间。相邻采集点之间绘制阶段条，异常帧显示缺测、歧义或逆序。点击帧标签选择整帧，点击阶段条选择帧和阶段，滚轮浏览保留窗口。
+本版支持在帧关联面板切换连续时间线和单帧阶段图。每行展示一个业务帧，横轴使用设备 CLOCK_MONOTONIC 的相对时间。相邻采集点之间绘制阶段条，异常帧显示缺测、歧义或逆序。点击帧标签选择整帧，点击阶段条选择帧和阶段，滚轮浏览保留窗口。连续模式还可以切换到线程轨道视图，每个采集点显示源码点、线程名和 TID，多个业务帧在同一设备时间轴上叠加，形成跨线程流水线视图。
 
 ## 软件架构
 
 FrameHistory 新增 window(firstNs,lastNs,limit)，从内部 byTime_ 索引复制按设备时间升序的 FrameRow。它不重新推测帧，也不改变 recent() 的倒序列表语义。
 
-FramePanel 新增 frameTimelineMode 按钮。开启时把 history.window() 交给 FrameTimeline::setFrames()，关闭时沿用 setFrame()，因此 M11.4 的单帧细节、重复候选和历史 Watch 行为保持不变。
+FramePanel 新增 frameTimelineMode 和 frameTrackMode 按钮。开启连续模式时把 history.window() 交给 FrameTimeline::setFrames()，并把每个采集点的记录线程和 TID 交给 setTrackLabels()。关闭时沿用 setFrame()，因此 M11.4 的单帧细节、重复候选和历史 Watch 行为保持不变。
 
-FrameTimeline 连续模式计算可见帧的全局设备时间范围，在每行绘制阶段条和异常标记。点击目标记录 frameId 和 stage，通过 framePicked 回调进入原有 pin() 和 Watch 联动。不增加设备端协议或轮询。
+FrameTimeline 的帧行模式计算可见帧的全局设备时间范围，在每行绘制阶段条和异常标记。线程轨道模式按采集点分行，在同一时间轴绘制每帧从当前点到下一点的阶段条，并保留缺测和逆序的空白。两种模式点击目标记录 frameId 和 stage，通过 framePicked 回调进入原有 pin()，继续联动源码、历史 Watch、示波器和事件表。不增加设备端协议或轮询。
 
 ## 时间和异常语义
 
@@ -22,24 +22,25 @@ FrameTimeline 连续模式计算可见帧的全局设备时间范围，在每行
 - 阶段条只使用该帧相邻两点各自唯一命中的设备时间。
 - 缺失、歧义或逆序阶段不绘制有效条，不补造耗时。
 - 视图最多取 FrameHistory 保留的 4,096 帧，每点原始事件仍受 16,384 条容量限制。
+- 线程轨道使用当前录制的 `recordedThread`、`recordedTid` 标签。轨道滚轮只改变轨道可见范围，帧行滚轮只改变帧可见范围。
 - 当前版本只处理同一设备和同一轮帧关联，不对齐多设备时钟。
 
 ## 验证
 
-Windows 离屏测试覆盖 FrameHistory 时间窗口的升序、边界和 limit，FrameTimeline 两帧三阶段的帧标签和阶段点击回调，FramePanel 的连续/单帧切换以及已有 Watch 联动。point_frames_ui_live 已增加真实 SSH 调试工作区的切换断言。本轮 WSL2 SSH 夹具两次均在会话连接阶段超时，未将该集成项计为通过。
+Windows 离屏测试覆盖 FrameHistory 时间窗口的升序、边界和 limit，FrameTimeline 两帧三阶段的帧标签、线程/TID 轨道和阶段点击回调，FramePanel 的连续/单帧切换、线程轨道开关以及已有 Watch 联动。point_frames_ui_live 还验证了真实 SSH 调试工作区的源码映射、四点三线程帧关联、连续时间线切换和线程轨道切换。Orin 复测使用 `aarch64`、Jetson 内核 `5.10.120-tegra` 和同源 ARM64 collector，完整实时 UI 流程通过。Orin 默认镜像缺少 elfutils 开发头文件，复测按 collector README 的 SDK 方式临时提供匹配的 `libdw`/`libelf` 头文件后构建，设备运行时继续使用系统 `libdw.so.1`。WSL2 Linux 采集器回归 24 项通过，1 项因缺少真实 spool 硬件依赖跳过。
 
 ## 使用步骤
 
 1. 连接 point-frames，按使用指南 4.6 配置 A、B、C、D 和 frame_id。
 2. 启动采集并等待至少两帧完整记录。
-3. 点击连续时间线，使用滚轮浏览保留帧。
-4. 点击阶段条检查对应源码、Watch 快照和事件表。
+3. 点击连续时间线，使用滚轮浏览保留帧。需要查看流水线时再点击“线程轨道”。
+4. 点击帧行或线程轨道中的阶段条，检查对应源码、Watch 快照、示波器游标和事件表。
 5. 点击单帧阶段图返回精确的单帧候选视图。
 
 ## 本轮复测状态
 
-Windows 本地非集成测试 21/21 通过，WSL2 Linux 采集器回归 16/16 通过。Orin 本轮两次 SSH 传输均在连接阶段超时，因此没有把 Orin 复测写成通过，也没有生成新的 ARM64 便携包。
+本轮 Windows Release CTest 45/45 通过，其中 9 项因缺少外部实机环境跳过；新增线程轨道的 `frame_timeline` 和 `frame_panel` 离屏测试均通过。WSL2 Linux 采集器回归 24 项通过、1 项因缺少真实 spool 硬件依赖跳过。Orin ARM64 的 `point_frames_ui_live` 通过，覆盖源码映射、四采集点三线程的帧关联、Watch/示波器/事件表联动、连续时间线及线程轨道切换。此次 Orin 验证为短时功能验证，没有进行长时间稳定性测试。
 
 ## 当前边界
 
-M12.1 尚未提供跨设备时钟对齐、跨进程时间线、离线录制、双帧差值、CPU 调度轨道、跨帧流向连线或可见区域聚合统计。高频采集时 UI 只显示内存保留窗口，不能代替原始事件导出。
+M12.1 尚未提供跨设备时钟对齐、跨进程时间线、离线录制、双帧差值、CPU 调度轨道、跨帧流向连线或可见区域聚合统计。线程轨道只解释已关联的采集点，不推断未采集的线程执行区间。高频采集时 UI 只显示内存保留窗口，不能代替原始事件导出。
