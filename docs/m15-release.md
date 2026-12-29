@@ -60,7 +60,7 @@ python3 tools/release_check.py --root . --install-prefix build-wsl-m145/install-
 | 版本、schema 和双架构 ELF 契约 | 已通过 `tools/release_check.py` |
 | Linux CMake install 布局 | 已通过 WSL2 安装检查 |
 | 旧 Windows 便携包完整性 | 已通过 125 文件清单校验 |
-| 新 M15 Windows Release 便携包 | 已生成 `EmbWave-0.8.1-M15-Windows-x64.zip`，125 文件清单、SHA-256、篡改和缺文件检测均通过 |
+| 新 M15 Windows Release 便携包 | 已从当前 M15 Release 桌面构建生成 `dist/m15-package-run4/EmbWave-0.8.1-M15-Windows-x64.zip`。125 文件清单、SHA-256、篡改和缺文件检测均通过，ZIP SHA-256 为 `17087ee30c64827fc3034b6f3bb642af470da62e999acca26562225630688820` |
 | WSL2 长稳 | 已完成 120 秒、120 帧短稳，不能代替 24 小时或真实板卡结论 |
 | Orin 高速业务负载 | 已完成 200/375 MB/s loopback 与采集器并行短测，真实 CSI/DMA/物理网口仍待补测 |
 | 具备 perf tracepoint 的设备上的真实调度事件流 | 当前 WSL2 和 Orin 均不具备条件，保持未验收 |
