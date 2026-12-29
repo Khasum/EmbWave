@@ -141,6 +141,20 @@ bool validSystem(const wire::Snapshot &f) {
     return true;
 }
 
+bool validScheduler(const wire::Snapshot &f) {
+    if (!f.has_scheduler()) return true; // M14.2 and older collectors
+    const auto &s=f.scheduler();
+    if (s.backend().size()>64 || s.status().size()>1024 || s.events_size()>200000 ||
+        (!s.supported() && s.events_size())) return false;
+    for (const auto &e:s.events()) {
+        if (!e.has_start_ns() || !e.has_end_ns() || e.end_ns()<e.start_ns() ||
+            e.pid()>INT_MAX || e.tid()>INT_MAX || e.cpu()>4096 ||
+            e.comm().size()>256 || e.state().size()>64 || e.source().size()>128)
+            return false;
+    }
+    return true;
+}
+
 // Use elapsed target time rather than the number of received frames. Holes
 // remain visible even when the collector skipped intervals or reconnected.
 struct SampleWindow {
@@ -322,7 +336,8 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
             f.elapsed_ns() != f.monotonic_ns() - sampleNs_)
             return fail("快照序号或采样时间不连续");
     }
-    if (!validProcesses(f) || !validSystem(f)) return fail("快照指标或计数不一致");
+    if (!validProcesses(f) || !validSystem(f) || !validScheduler(f))
+        return fail("快照指标或计数不一致");
 
     const auto observed = QDateTime::currentDateTime();
     const bool newBoot = first && !boot.isEmpty() && !d.bootId.isEmpty() && boot != d.bootId;
@@ -403,6 +418,23 @@ bool LiveModel::apply(const QByteArray &payload, const QString &expectedArch,
     d.receivedNs = receivedNs;
     d.rawNs = f.monotonic_raw_ns();
     d.timing = timing_.observe(d.deviceNs, receivedNs, d.intervalMs, d.skippedIntervals, first, d.rawNs);
+    d.scheduler = {};
+    if (f.has_scheduler()) {
+        const auto &s=f.scheduler();
+        d.scheduler.backend=displayText(s.backend());
+        d.scheduler.status=displayText(s.status());
+        d.scheduler.supported=s.supported();
+        d.scheduler.permissionDenied=s.permission_denied();
+        d.scheduler.lostEvents=s.lost_events();
+        d.scheduler.parseErrors=s.parse_errors();
+        d.scheduler.eventsSeen=s.events_seen();
+        d.scheduler.events.reserve(s.events_size());
+        for (const auto &e:s.events()) {
+            d.scheduler.events.append({e.start_ns(),e.end_ns(),int(e.pid()),int(e.tid()),
+                                       e.has_cpu()?int(e.cpu()):-1,displayText(e.comm()),
+                                       displayText(e.state()),displayText(e.source()),true});
+        }
+    }
     updateProcessHealth(d, f);
     d.uptime = "—";
     if (f.has_uptime_sec()) {

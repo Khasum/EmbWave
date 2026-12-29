@@ -163,6 +163,23 @@ struct ProcessHealth {
     QDateTime lastIncomplete;
 };
 
+// Optional kernel scheduler evidence received from a collector. An empty
+// event list is meaningful only together with capability flags and counters.
+// Timestamps remain in the device CLOCK_MONOTONIC domain.
+struct SchedulerEvent {
+    quint64 startNs=0, endNs=0;
+    int pid=0, tid=0, cpu=-1;
+    QString comm, state, source;
+    bool precise=true;
+};
+
+struct SchedulerInfo {
+    QString backend, status;
+    bool supported=false, permissionDenied=false;
+    quint64 lostEvents=0, parseErrors=0, eventsSeen=0;
+    QList<SchedulerEvent> events;
+};
+
 struct Device {
     QString name, ip, arch, os;
     QString dashboardId; // stable profile ID, independent of alias and sidebar order
@@ -188,6 +205,7 @@ struct Device {
     qsizetype payloadBytes = 0;
     TimingStats timing;
     quint64 deviceNs = 0, receivedNs = 0, rawNs = 0; // independent monotonic clock domains
+    SchedulerInfo scheduler;
     ProcessHealth processHealth;
     QList<Volume> volumes;
     QStringList interfaces; // current names only; networks may retain a missing interface's history

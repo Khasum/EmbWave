@@ -45,21 +45,14 @@ struct ResourceTrack {
     QString note;
 };
 
-struct SchedulerEvent {
-    quint64 startNs=0;
-    quint64 endNs=0;
-    int pid=0;
-    int tid=0;
-    int cpu=-1;
-    QString state;
-    bool precise=true;
-    QString source;
-};
-
 struct SchedulerTrack {
     bool supported=false;
     bool permissionDenied=false;
     QList<SchedulerEvent> events;
+    QString backend;
+    quint64 lostEvents=0;
+    quint64 parseErrors=0;
+    quint64 eventsSeen=0;
     QString status;
     QString precisionHint;
 };
@@ -81,6 +74,7 @@ struct TimeDomainCheck {
 QList<ResourceTrack> makeResourceTracks(const Device &device,int maxPoints=600);
 SchedulerTrack makeSchedulerTrack(const QList<SchedulerEvent> &events,
                                   bool supported,bool permissionDenied=false);
+SchedulerTrack makeSchedulerTrack(const Device &device);
 TimeDomainCheck checkTimeDomains(const Device &device);
 QString resourcePrecisionText(TrackPrecision precision);
 

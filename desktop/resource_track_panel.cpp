@@ -81,7 +81,13 @@ void ResourceTrackPanel::refresh(const Device &device) {
             .arg(number(time.driftPpm,1)));
         precision_->setText("精度提示    "+time.precisionHint);
     }
-    if (scheduler_.status.isEmpty()) setSchedulerTrack(makeSchedulerTrack({},false));
+    if (!device.sequence) setSchedulerTrack(makeSchedulerTrack({},false));
+    else {
+        auto track=makeSchedulerTrack(device);
+        if (track.supported && !track.events.isEmpty())
+            track.status += QStringLiteral(" · 当前窗口 %1 个事件").arg(track.events.size());
+        setSchedulerTrack(track);
+    }
     const auto rows=makeResourceTracks(device);
     tracks_->setRowCount(0);
     for (const auto &track:rows) {

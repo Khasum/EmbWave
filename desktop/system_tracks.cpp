@@ -102,18 +102,38 @@ SchedulerTrack makeSchedulerTrack(const QList<SchedulerEvent> &events,
     track.supported=supported;
     track.permissionDenied=permissionDenied;
     track.events=events;
-    if (!supported) {
-        track.status=QStringLiteral("当前设备未提供 CPU 调度事件");
-        track.precisionHint=QStringLiteral("业务阶段时间仍可用，但不能推断实际运行、就绪或阻塞区间");
-    } else if (permissionDenied) {
+    if (permissionDenied) {
         track.status=QStringLiteral("CPU 调度事件权限不足");
         track.precisionHint=QStringLiteral("请授予 perf 调度事件权限，当前不显示调度轨道");
+    } else if (!supported) {
+        track.status=QStringLiteral("当前设备未提供 CPU 调度事件");
+        track.precisionHint=QStringLiteral("业务阶段时间仍可用，但不能推断实际运行、就绪或阻塞区间");
     } else if (events.isEmpty()) {
         track.status=QStringLiteral("已启用调度轨道，当前时间窗没有事件");
         track.precisionHint=QStringLiteral("空轨道不代表线程没有运行");
     } else {
         track.status=QStringLiteral("CPU 调度事件");
         track.precisionHint=QStringLiteral("运行区间来自内核调度事件，和业务经过时间分开显示");
+    }
+    return track;
+}
+
+SchedulerTrack makeSchedulerTrack(const Device &device)
+{
+    const auto &info=device.scheduler;
+    auto track=makeSchedulerTrack(info.events,info.supported,info.permissionDenied);
+    track.backend=info.backend;
+    track.lostEvents=info.lostEvents;
+    track.parseErrors=info.parseErrors;
+    track.eventsSeen=info.eventsSeen;
+    if (!info.status.isEmpty()) track.status=info.status;
+    if (!track.backend.isEmpty()) track.status += QStringLiteral(" · 后端 ")+track.backend;
+    if (track.eventsSeen)
+        track.status += QStringLiteral(" · 读到 %1 个 sched_switch").arg(track.eventsSeen);
+    if (track.lostEvents || track.parseErrors) {
+        track.status += QStringLiteral(" · 丢失 %1 · 解析错误 %2")
+            .arg(track.lostEvents).arg(track.parseErrors);
+        track.precisionHint += QStringLiteral("；事件流存在丢失或解析错误，时间线可能不完整");
     }
     return track;
 }

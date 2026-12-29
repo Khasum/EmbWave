@@ -31,6 +31,9 @@ int main()
     CHECK(!missing.supported && missing.status.contains("未提供") && missing.precisionHint.contains("不能推断"));
     const auto denied=makeSchedulerTrack({},true,true);
     CHECK(denied.permissionDenied && denied.status.contains("权限"));
+    device.scheduler.permissionDenied=true;
+    CHECK(makeSchedulerTrack(device).status.contains("权限"));
+    device.scheduler.permissionDenied=false;
     SchedulerEvent event;
     event.startNs=100;
     event.endNs=250;
