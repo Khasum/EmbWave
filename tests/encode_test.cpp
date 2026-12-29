@@ -26,6 +26,13 @@ int main(int argc, char** argv) {
     sample.tasks.diagnostics.duplicate = 6;
     sample.tasks.skipped = sample.tasks.diagnostics.skipped();
     sample.tasks.complete = false;
+    sample.scheduler.backend = "tracefs";
+    sample.scheduler.supported = true;
+    sample.scheduler.lost_events = 2;
+    sample.scheduler.parse_errors = 1;
+    sample.scheduler.events_seen = 4;
+    sample.scheduler.status = "采集测试";
+    sample.scheduler.events.push_back({100, 250, 41, 42, 2, "worker", "running", "tracefs:sched_switch"});
     // Exercise both optional states even when the test kernel has no RAW clock.
     sample.monotonic_raw_ns.reset();
     CHECK(encode(sample, Format::JsonLines).find("\"monotonic_raw_ns\":null") != std::string::npos);
@@ -51,6 +58,11 @@ int main(int argc, char** argv) {
                     "\"malformed\":4,\"capped\":5,\"duplicate\":6,") != json.npos);
     CHECK(json.find("\"exe_path\":\"/opt/路径/\\\"x\\\"\\\\\\u000a\xef\xbf\xbd\"") != json.npos);
     CHECK(json.find("\"total_bytes\":null") != json.npos);
+    CHECK(json.find("\"scheduler\":{\"backend\":\"tracefs\"") != json.npos);
+    CHECK(json.find("\"lost_events\":2") != json.npos);
+    CHECK(json.find("\"parse_errors\":1") != json.npos);
+    CHECK(json.find("\"events_seen\":4") != json.npos);
+    CHECK(json.find("\"start_ns\":100") != json.npos);
     CHECK(json.find("18446744073709551615") != json.npos);
     const auto binary = encode(sample, Format::Protobuf);
     CHECK(binary.size() > 6 && binary[4] == 8 && binary[5] == 1);

@@ -222,6 +222,22 @@ int main() {
     next.mutable_memory()->set_swap_total_bytes(0);
     next.mutable_memory()->set_swap_free_bytes(0);
     next.mutable_memory()->set_swap_used_bytes(0);
+    auto *scheduler = next.mutable_scheduler();
+    scheduler->set_backend("tracefs");
+    scheduler->set_supported(true);
+    scheduler->set_events_seen(3);
+    scheduler->set_lost_events(1);
+    scheduler->set_parse_errors(0);
+    scheduler->set_status("tracefs sched_switch 调度事件采集中");
+    auto *run = scheduler->add_events();
+    run->set_start_ns(100'000'000'000ULL);
+    run->set_end_ns(100'000'010'000ULL);
+    run->set_pid(41);
+    run->set_tid(42);
+    run->set_cpu(2);
+    run->set_comm("worker");
+    run->set_state("running");
+    run->set_source("tracefs:sched_switch");
     CHECK(apply(next));
     CHECK(d.swapTotalGB == 0 && d.swapFreeGB == 0 && d.swapUsedGB == 0);
     CHECK(d.cpu == 10 && d.rx == 0.5 && d.tx == 375 && d.corePeaks.first() == 10);
@@ -243,6 +259,10 @@ int main() {
     monitor::selectInterface(display, {});
     CHECK(display.tx == d.tx && display.interfaceName == d.interfaceName && display.ip == d.ip);
     CHECK(d.processes[1].cpu == 125 && d.processes[1].user == "1000");
+    CHECK(d.scheduler.supported && d.scheduler.backend == "tracefs");
+    CHECK(d.scheduler.eventsSeen == 3 && d.scheduler.lostEvents == 1);
+    CHECK(d.scheduler.events.size() == 1 && d.scheduler.events.first().tid == 42);
+    CHECK(d.scheduler.events.first().startNs == 100'000'000'000ULL);
 
     // Invalid frames do not disturb the previous instance or the next valid baseline.
     CHECK(!apply(frame(2, 101)));
@@ -272,6 +292,20 @@ int main() {
     CHECK(rejected([](Frame &f) { f.mutable_interfaces(1)->mutable_tx()->set_bytes_per_sec(-1); }));
     CHECK(rejected([](Frame &f) { f.mutable_processes(1)->set_cpu_pct(std::numeric_limits<double>::infinity()); }));
     CHECK(rejected([](Frame &f) { f.mutable_processes(1)->set_exe_path(std::string(12286, 'a')); }));
+    CHECK(rejected([](Frame &f) {
+        auto *s = f.mutable_scheduler();
+        s->set_supported(false);
+        auto *e = s->add_events();
+        e->set_start_ns(20);
+        e->set_end_ns(21);
+    }));
+    CHECK(rejected([](Frame &f) {
+        auto *s = f.mutable_scheduler();
+        s->set_supported(true);
+        auto *e = s->add_events();
+        e->set_start_ns(21);
+        e->set_end_ns(20);
+    }));
 
     auto partial = frame(3, 102);
     removeWorker(partial, false);
