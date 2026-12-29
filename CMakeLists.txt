@@ -135,6 +135,7 @@ add_library(monitor_ui STATIC
     desktop/fast_history.cpp
     desktop/source_view.cpp
     desktop/source_index.cpp
+    desktop/source_match.cpp
     desktop/overview.cpp
     desktop/process_page.cpp
     desktop/dashboard_model.cpp
@@ -274,6 +275,9 @@ if(BUILD_TESTING)
     add_executable(source_view_test tests/source_view_test.cpp)
     target_link_libraries(source_view_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME source_view COMMAND source_view_test -platform offscreen)
+    add_executable(source_match_test tests/source_match_test.cpp)
+    target_link_libraries(source_match_test PRIVATE monitor_ui Qt6::Core)
+    add_test(NAME source_match COMMAND source_match_test)
     add_executable(watch_chart_test tests/watch_chart_test.cpp)
     target_link_libraries(watch_chart_test PRIVATE monitor_ui Qt6::Test)
     add_test(NAME watch_chart COMMAND watch_chart_test -platform offscreen)
