@@ -126,6 +126,9 @@ if(BUILD_TESTING)
         add_test(NAME collector_perf_ring_impact COMMAND "${Python3_EXECUTABLE}"
                  "${CMAKE_CURRENT_SOURCE_DIR}/../tests/perf_ring_impact.py" $<TARGET_FILE:embwave-collector> --count 3 --interval-ms 500)
         set_tests_properties(collector_perf_ring_impact PROPERTIES TIMEOUT 20 LABELS performance)
+        add_test(NAME collector_m15_fault_matrix COMMAND "${Python3_EXECUTABLE}"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/../tests/m15_fault_matrix.py" $<TARGET_FILE:embwave-collector>)
+        set_tests_properties(collector_m15_fault_matrix PROPERTIES TIMEOUT 45 LABELS integration)
         add_test(NAME collector_condition_capture_benchmark_json COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests/condition_capture_benchmark.py"
             $<TARGET_FILE:condition_capture_benchmark>)

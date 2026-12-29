@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 project(EmbWave VERSION 0.8.1 LANGUAGES CXX)
-set(EMBWAVE_MILESTONE "M12.2")
+set(EMBWAVE_MILESTONE "M15")
 include(CTest)
 
 if(BUILD_TESTING)

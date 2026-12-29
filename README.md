@@ -4,13 +4,15 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 面向嵌入式 Linux 开发的桌面监控工具。把设备的网络吞吐量与业务进程的资源曲线放到同一条时间线上，方便查找 ADC 转发或雷达点云传输中的异常。
 
-**V0.8.1 · M13.2 条件捕获与异常回看**　在帧关联视图中浏览多帧连续时间线，并任意选择两帧、共同零点、阶段耗时和变量快照进行差分。手动录制写入 EWREC1，活动文件按批次 flush，异常结束后可以回看已完成的前缀。条件捕获支持预触发历史、阈值触发、后窗封存、离线条件窗口和设备侧历史段取回。离线比较会同步高亮连续时间线，Watch、点事件和源码位置保持联动。[M13.1 录制与回放](docs/m131-recording.md) · [M13.2 实现与验收](docs/m132-conditional-capture.md)
+**V0.8.1 · M15 稳定性与发布评审**　在帧关联视图中浏览多帧连续时间线，并任意选择两帧、共同零点、阶段耗时和变量快照进行差分。手动录制写入 EWREC1，活动文件按批次 flush，异常结束后可以回看已完成的前缀。条件捕获支持预触发历史、阈值触发、后窗封存、离线条件窗口和设备侧历史段取回。离线比较会同步高亮连续时间线，Watch、点事件和源码位置保持联动。[M13.1 录制与回放](docs/m131-recording.md) · [M13.2 实现与验收](docs/m132-conditional-capture.md)
 
 **M14.1 批量分析与源码溯源**　离线回放新增批量分析入口，支持业务键和端到端范围筛选、缺测/多重命中/逆序/时延离群筛选，以及端到端和各阶段的最小值、最大值、均值、P50、P95、P99。源码位置页支持按 DWARF 路径自动匹配本机源码、显示摘要状态、列出候选冲突，并读取本机 Git HEAD、分支和工作区修改状态。[M14.1 设计与验收](docs/m141-batch-analysis.md)
 
 **M14.2 系统资源与时间域**　调试工作区新增系统资源页，显示 CPU、核心、内存、网络和采集器资源轨道，并标明完整性、设备时间戳或按周期推算的精度。时间域诊断区分设备单调时钟、PC 收包时钟和 RAW 时钟，检查倒退、重复、周期缺口、漂移与整数精度。调度事件没有内核证据时会明确降级，不把业务经过时间解释成线程运行区间。[M14.2 设计与验证](docs/m142-system-tracks.md)
 
 **M14.3 CPU 调度事件**　采集器新增可选的 tracefs `sched_switch` 后端和 `Scheduler` 快照字段，传输线程运行区间、能力状态、解析错误和事件丢失计数。桌面端兼容旧快照并在资源轨道中显示调度证据。没有 tracefs 或权限不足时继续普通采集并明确降级，perf ring 后端已接入，按每个在线 CPU 读取 `sched_switch` ring buffer，并在权限或内核能力不足时明确降级。[M14.3 设计与限制](docs/m143-scheduler-events.md) · [M14.4 Perf ring 验证](docs/m144-perf-scheduler.md) · [M14.5 事件流与扰动验证](docs/m145-perf-validation.md)
+
+**M15 稳定性与发布评审**　覆盖组合故障矩阵、WSL2 长稳、Orin 负载对照、依赖材料、Windows 便携包和升级兼容性检查。所有结果区分真实设备证据、环境受限的降级路径和待补测项。[M15 发布与验证记录](docs/m15-release.md) · [M15 组合故障矩阵](docs/m15-fault-matrix.md) · [M15 长稳与 Orin 负载对照](docs/m15-stability.md)
 
 **M11.5 采集扰动评估**　在 Jetson AGX Orin 和 WSL2 上对照独跑、单点、四点及每点 0、1、4、8 个变量。切换 1、5、10 kHz，查看处理时间、超期、丢失、CPU 和协议流量。[测试结果与复现](docs/m115-point-impact.md) · [离线交互图表](docs/m115/report.html)（下载后打开）
 
@@ -40,7 +42,7 @@ M11.5 的提交记录由 `point_impact_report` 离线测试校验。它会重新
 
 [使用指南](docs/user-guide.md) · [兼容性与限制](docs/compatibility.md) · [M8 构建及验收记录](docs/m8-release.md) · [第三方依赖](docs/m8-dependencies.md) · [项目许可证 MIT](LICENSE)
 
-**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。M14.5 已加入 Perf ring 合成记录单测、跨 CPU 稳定排序和失败路径扰动报告。M14.4 已接入可选 perf ring buffer 调度事件后端，支持每 CPU 读取、`PERF_RECORD_LOST` 统计、`CLOCK_MONOTONIC` 和权限降级。M14.3 已接入可选 tracefs 调度事件传输、丢失统计和桌面解码。M14.2 已接入系统资源轨道、时间域诊断和调度能力降级提示。M14.1 已接入多帧批量统计、异常筛选、回放定位、源码自动匹配和 Git 版本状态。M13.1 已接入菜单式手动录制、三条实时数据链路、EWREC 增量写入与活动文件恢复、原始录制查看、基础解码验证、Watch 离线波形、变量显示筛选、A/B 游标、窗口缩放、视窗锁定、区间统计和 P95/P99、按设备时间播放暂停、采集点事件时间联动、frame-config 封存、源码位置元数据、源码行只读预览、连续时间线和离线双帧联动。
+**后续规划**　[调试工作区设计与开发计划](docs/debug-workspace.md) 收录了界面效果图、采集与源码映射方案及分阶段验收场景。M15 已加入组合故障矩阵、发布契约检查和稳定性验证记录。M14.5 已加入 Perf ring 合成记录单测、跨 CPU 稳定排序和失败路径扰动报告。M14.4 已接入可选 perf ring buffer 调度事件后端，支持每 CPU 读取、`PERF_RECORD_LOST` 统计、`CLOCK_MONOTONIC` 和权限降级。M14.3 已接入可选 tracefs 调度事件传输、丢失统计和桌面解码。M14.2 已接入系统资源轨道、时间域诊断和调度能力降级提示。M14.1 已接入多帧批量统计、异常筛选、回放定位、源码自动匹配和 Git 版本状态。M13.1 已接入菜单式手动录制、三条实时数据链路、EWREC 增量写入与活动文件恢复、原始录制查看、基础解码验证、Watch 离线波形、变量显示筛选、A/B 游标、窗口缩放、视窗锁定、区间统计和 P95/P99、按设备时间播放暂停、采集点事件时间联动、frame-config 封存、源码位置元数据、源码行只读预览、连续时间线和离线双帧联动。
 
 [M7.1 真实 24 小时复测](docs/m71-24h.md) · [M7.1 诊断、内存对照与复测](docs/m71-diagnostics.md) · [M7 性能报告、故障覆盖与复测](docs/m7-performance.md) · [高速 TCP 测试方法](tests/throughput_probe.md)
 
@@ -54,7 +56,7 @@ M11.5 的提交记录由 `point_impact_report` 离线测试校验。它会重新
 4. 重复添加第二台设备。在左侧设备列表或总览表选中一行，切换该设备的网卡，点击 **指标详情** 查看系统、分核、网络和文件系统。修改顶部采样周期会单独重启该设备的采集会话。
 5. 网络中断后按配置重连。使用 **连接记录** 查看当前设备的状态变化。点击 **断开连接** 结束单台采集，或从 **设备** 菜单断开全部 SSH 连接。保存的设备配置不含密码和口令，重开应用需主动连接。
 
-通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M12.2 使用版本 0.8.1，系统快照、周期波形和采集点事件分别走独立通道。请勿混用旧版二进制。构建带快照功能的 Linux 采集器需要 elfutils 与 libelf 开发头文件。运行时按需加载设备的 `libdw.so.1`，缺失时仍可采集不带变量的事件。详见[采集器构建说明](collector/README.md)。
+通过 Git 获取源码后需构建桌面端与目标架构的同版采集器。上位机按 Linux 架构选择可执行文件旁的 `collectors/linux-arm64/embwave-collector` 或 `collectors/linux-x86_64/embwave-collector`。M15 使用版本 0.8.1，系统快照、周期波形和采集点事件分别走独立通道。请勿混用旧版二进制。构建带快照功能的 Linux 采集器需要 elfutils 与 libelf 开发头文件。运行时按需加载设备的 `libdw.so.1`，缺失时仍可采集不带变量的事件。详见[采集器构建说明](collector/README.md)。
 
 ## 离线演示
 
