@@ -48,6 +48,7 @@ int main() {
     CHECK(decodeConditionalSegment(encoded,decodedRule,decodedSegment,error));
     CHECK(decodedRule.tag=="C" && decodedRule.fieldIndex==0 &&
           decodedRule.capture.historyCapacity==4096 &&
+          decodedRule.capture.segmentCapacity==65536 &&
           decodedSegment.triggerNs==1100 && decodedSegment.samples.size()==4);
 
     // The Linux collector emits the same self-describing frame directly.
@@ -72,6 +73,16 @@ int main() {
         {"events",QJsonArray{QJsonArray{"2020",1,QJsonArray{"20"}},
                              QJsonArray{"2030",1}}}}).toJson(QJsonDocument::Compact),&error));
     CHECK(adapter.invalidFrames()==1 && adapter.acceptedEvents()==before && error.contains("字段数量"));
+
+    // Timestamp-order errors are rejected before any row in the batch is
+    // consumed, preserving the prior valid capture state.
+    const auto acceptedBeforeOrder=adapter.acceptedEvents();
+    CHECK(!adapter.ingest(events("C",{
+        QJsonArray{"2040",1,QJsonArray{"20"}},
+        QJsonArray{"2030",1,QJsonArray{"20"}}
+    }),&error));
+    CHECK(adapter.invalidFrames()==2 && adapter.acceptedEvents()==acceptedBeforeOrder &&
+          error.contains("时间倒退"));
 
     // An active window is emitted with an explicit interruption reason.
     adapter.reset();

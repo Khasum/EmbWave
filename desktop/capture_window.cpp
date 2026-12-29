@@ -7,7 +7,8 @@
 namespace monitor {
 
 bool CaptureWindow::configure(const CaptureRule &rule) {
-    if (!std::isfinite(rule.threshold) || rule.historyCapacity<1) {
+    if (!std::isfinite(rule.threshold) || rule.historyCapacity<1 ||
+        rule.segmentCapacity<1) {
         lastError_=QStringLiteral("条件采集规则无效");
         return false;
     }
@@ -135,6 +136,10 @@ std::optional<CaptureSegment> CaptureWindow::push(const CaptureSample &sample) {
     }
     appendHistory(sample);
     if (state_==CaptureState::PostTrigger) {
+        if (active_.size()>=rule_.segmentCapacity) {
+            lastError_=QStringLiteral("条件段样本超过上限");
+            return abort(lastError_);
+        }
         active_.append(sample);
         if (sample.deviceNs>=postDeadlineNs_)
             return finish(true,false,QStringLiteral("后窗完成"));
@@ -157,6 +162,9 @@ std::optional<CaptureSegment> CaptureWindow::push(const CaptureSample &sample) {
         ? sample.deviceNs-rule_.preWindowNs : 0;
     for (const auto &entry:history_)
         if (entry.deviceNs>=preStart) active_.append(entry);
+    if (active_.size()>rule_.segmentCapacity)
+        active_.erase(active_.begin(),active_.begin()+
+                      (active_.size()-rule_.segmentCapacity));
     if (!rule_.postWindowNs)
         return finish(true,false,QStringLiteral("后窗完成"));
     state_=CaptureState::PostTrigger;

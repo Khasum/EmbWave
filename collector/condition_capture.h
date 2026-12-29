@@ -113,6 +113,7 @@ private:
     uint64_t lastTriggerNs_=0;
     size_t historyBytes_=0;
     uint64_t conflicts_=0;
+    uint64_t segmentConflicts_=0;
     uint64_t ignoredCooldown_=0;
     uint64_t completed_=0;
     uint64_t triggerCount_=0;

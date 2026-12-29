@@ -48,6 +48,9 @@ struct CaptureRule {
     // The ring is bounded independently from the requested time window. A
     // zero capacity is rejected by configure().
     qsizetype historyCapacity=4096;
+    // The active pre/post segment has its own bound so a long post-window
+    // cannot grow without limit at a high event rate.
+    qsizetype segmentCapacity=65536;
 };
 
 struct CaptureSegment {
@@ -91,6 +94,7 @@ public:
     quint64 completed() const { return completed_; }
     quint64 triggerCount() const { return triggerCount_; }
     quint64 missingConditions() const { return missingConditions_; }
+    quint64 lastDeviceNs() const { return history_.empty()?0:history_.back().deviceNs; }
     const QString &lastError() const { return lastError_; }
 
 private:

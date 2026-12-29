@@ -39,6 +39,7 @@ int main() {
     const auto encoded=encodeConditionSegment(*segment);
     CHECK(encoded.find("\"type\":\"condition-segment\"")!=std::string::npos);
     CHECK(encoded.find("\"conflicts\":\"0\"")!=std::string::npos);
+    CHECK(encoded.find("\"segmentCapacity\":16")!=std::string::npos);
 
     rule.repeat=true;
     rule.comparator=ConditionComparator::Above;
@@ -52,6 +53,24 @@ int main() {
     CHECK(capture.ignoredCooldown()==1);
     CHECK(capture.push(sample(2400,30),&error).has_value());
 
+    // Segment conflict counts are local to each repeated capture while the
+    // aggregate counter remains available for diagnostics.
+    ConditionRule segmentedRule=rule;
+    segmentedRule.postWindowNs=20;
+    segmentedRule.cooldownNs=0;
+    ConditionCapture segmented;
+    CHECK(segmented.configure(segmentedRule) && segmented.arm(&error));
+    CHECK(!segmented.push(sample(6000,0),&error));
+    CHECK(!segmented.push(sample(6010,20),&error));
+    CHECK(!segmented.push(sample(6015,21),&error));
+    const auto firstSegment=segmented.push(sample(6030,21),&error);
+    CHECK(firstSegment && firstSegment->conflicts==1);
+    CHECK(!segmented.push(sample(6040,0),&error));
+    CHECK(!segmented.push(sample(6050,20),&error));
+    CHECK(!segmented.push(sample(6055,21),&error));
+    const auto secondSegment=segmented.push(sample(6070,21),&error);
+    CHECK(secondSegment && secondSegment->conflicts==1 && segmented.conflicts()==2);
+
     rule.repeat=false;
     rule.comparator=ConditionComparator::Above;
     rule.threshold=1;
@@ -64,6 +83,15 @@ int main() {
     const auto partial=capture.abort("设备退出");
     CHECK(partial && partial->interrupted && !partial->postWindowComplete);
     CHECK(partial->missingConditions>=1);
+
+    rule.preWindowNs=0;
+    rule.postWindowNs=100;
+    CHECK(capture.configure(rule) && capture.arm(&error));
+    CHECK(!capture.push(sample(3500,0),&error));
+    CHECK(!capture.push(sample(3510,2),&error));
+    const auto invalidTime=capture.push(ConditionSample{0,3,"invalid-time"},&error);
+    CHECK(invalidTime && invalidTime->interrupted &&
+          invalidTime->reason=="条件样本时间无效" && error=="条件样本时间无效");
 
     rule.preWindowNs=0;
     rule.postWindowNs=50;

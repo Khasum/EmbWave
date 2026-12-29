@@ -1,6 +1,6 @@
-# M13.2 条件与异常捕获核心
+# M13.2 条件触发、异常捕获与预触发回看
 
-本次增量先实现设备无关的条件捕获状态机。它位于 `desktop/capture_window.h` 和 `desktop/capture_window.cpp`，不依赖 DWARF、Perf、SSH 或 EWREC 载荷格式。实时入口和离线工作区可以复用同一套窗口语义，避免在高频命中路径中重复实现边界判断。
+本阶段完善设备无关的条件捕获状态机及设备侧旁路缓存。桌面实现位于 `desktop/capture_window.h` 和 `desktop/capture_window.cpp`，设备实现位于 `collector/condition_capture.*`，两者都不依赖 DWARF、Perf、SSH 或 EWREC 载荷格式。实时入口和离线工作区可以复用同一套窗口语义，避免在高频命中路径中重复实现边界判断。当前还对批次内时间倒退、活动段容量、重复段冲突统计和无效时间戳中断进行了加固。
 
 ## 已交付能力
 
@@ -45,11 +45,11 @@
 
 ## 验证
 
-Windows Release 非集成 CTest 通过 33/33，其中新增 `capture_window`、`conditional_point` 和 `conditional_recorder` 覆盖完整前后窗、前窗不足、重复与冷却、后窗冲突、异常中断、缺值、倒序时间、PointJson 批次校验、非匹配点位过滤、ConditionJson 编解码和有界录制写盘。回放 UI 验证条件窗口对话框和结果定位，实时 PointPanel 路径已完成编译回归，`replay_decode` 验证条件段回放校验。WSL2 采集器构建及回归通过 22/22，新增 spool 核心和协议回归覆盖权限、完整性校验、分页和同一采集器生命周期内的 LIST/GET/CLEAR。Windows 本轮重新构建 EmbWave，并通过 PointPanel 相关的 4 个测试和 1 个条件测试，`debug_ui_live` 因现有环境条件跳过。WSL2 本轮只验证采集器，没有 Linux Qt 桌面构建。Orin 本轮未取得新的连接证据，不能把本次状态机测试解释成 ARM64 实机验证。
-
-本轮新增取回去重单测和 spool 落盘基准。Windows Release 非集成 CTest 通过 36/36，WSL2 采集器全量 CTest 通过 21/21，包含 `collector_spool_store_benchmark` 和协议计数校验。跨重启恢复增量中，Windows 非集成 CTest 再次通过 36/36，WSL2 `collector_spool_store`、`collector_spool_store_benchmark`、`collector_spool_protocol` 和 `collector_spool_protocol_restart` 通过 4/4。协议回归覆盖 DISCOVER、空历史页、非空旧 session 的 GET-SESSION、载荷 CRC 读取和非法 session nonce，Windows 桌面回归覆盖条件点、录制、去重、debug recovery identity、UI smoke 以及 `point_spool_recovery` 历史 spool 发现与自动分页，共 6/6。WSL2 这次实际短测使用 256 字节载荷，8、32、128 条记录的 `append` P50 分别约为 1.55、1.70、1.90 ms，P99 分别约为 1.63、2.35、3.64 ms。该数据只反映当前 WSL2 文件系统和一次运行，不能作为 Orin 闪存性能结论。
-
-硬件测试配置新增 `collector_spool_protocol_live`，会启动 `point-pipeline`，真实执行 `GROUP`、`CONDITION` 和非空 `LIST/GET`，并核对入队、落盘及丢弃计数。当前 WSL2 因缺少 elfutils/libdw，实测安全跳过，未把跳过结果计为通过。Orin 若具备 libdw、Perf 执行断点权限和对应槽位，可直接运行该测试。
+- Windows Release 全量 CTest 为 45 项无失败，其中 9 项因没有实时设备环境而跳过。条件捕获、条件 PointJson、条件写盘、回放解码和调试恢复专项测试全部通过。
+- Windows 条件相关专项为 4/4 通过，覆盖完整前后窗、前窗不足、重复与冷却、后窗冲突、异常中断、缺值、倒序时间、无效时间戳、活动段容量限制、PointJson 批次原子校验和 `ConditionJson` 编解码。
+- WSL2 采集器完整 CTest 为 25 项中 24 项通过、1 项跳过。跳过项是需要硬件断点实时环境的 `collector_spool_protocol_live`，其余条件状态机、基准、JSON 基准、spool 存储、分页、跨重启协议和采集器回归均通过。WSL2 在 `/mnt/c` 构建时出现时钟偏差警告，但没有测试失败。
+- Orin ARM64 重新编译了当前 collector，并通过 `point_frames_ui_live` 短时 SSH 实机回归，退出码为 0，覆盖源码映射、采集点、帧时间线和断线后的历史保持。条件状态机原生 ARM64 单测通过。
+- Orin 条件协议端到端短测已执行，但临时编译的 `point-pipeline` 在 `GROUP` 建点阶段返回 `rejected command`，没有形成 `CONDITION`、预触发和 spool `LIST/GET` 的实机证据。原因与测试夹具源码行和临时映像的 DWARF 行映射不一致有关，本阶段不把它计为通过，也不外推 Orin 条件协议性能。
 
 从仓库根目录复现 Windows 核心测试可以使用以下命令。
 
@@ -62,14 +62,14 @@ ctest --test-dir build -C Release --output-on-failure -LE integration
 WSL2 采集器回归应在 WSL2 路径中运行，避免复用 Windows 侧的 CMake 缓存。
 
 ```bash
-cmake --build build-wsl-m131 --parallel 2
-ctest --test-dir build-wsl-m131 --output-on-failure
+cmake --build build-wsl-m115 --parallel 2
+ctest --test-dir build-wsl-m115 --output-on-failure
 ```
 
 ## 后续工作
 
-1. 在调试工作区增加规则编辑、前后窗预估、冲突提示和保存配额。
-2. 将 point 事件和周期 Watch 转换为统一的条件样本，并在设备侧优先执行判断。
-3. 将封存段写入 EWREC1，支持异常退出后的局部恢复和离线回看。
-4. 在 Orin 上用合成事件和真实业务短测分别测量条件判断、环形缓存、后窗写入和传输的增量。
-5. 将历史 session 选择和取回结果接入断线重连状态机的恢复提示。当前自动 discovery 和用户选定后的连续分页已接入，仍禁止自动选择空 spool、新旧采集器实例或不同规则版本。
+1. 在调试工作区增加前后窗覆盖预估、冲突提示、磁盘配额和条件段列表筛选。
+2. 将周期 Watch 与 PointJson 转换为统一的条件样本，并显示两种后端的实际命中、缺测和丢弃计数。
+3. 在 Orin 使用与 DWARF 行映射一致的 ARM64 fixture 完成 `GROUP`、`CONDITION`、预触发、后窗和 spool `LIST/GET` 的端到端短测。
+4. 量化 Orin 条件判断、环形缓存、后窗写入和传输的增量开销，区分硬件命中成本和后台落盘成本。
+5. 将历史 session 选择和取回结果继续接入断线重连状态提示，自动选择仍保持关闭，防止混入旧实例或不同规则版本。

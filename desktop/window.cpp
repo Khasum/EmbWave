@@ -153,7 +153,8 @@ bool sameConditionalRule(const ConditionalPointRule &a,const ConditionalPointRul
         x.comparator==y.comparator && x.threshold==y.threshold &&
         x.preWindowNs==y.preWindowNs && x.postWindowNs==y.postWindowNs &&
         x.repeat==y.repeat && x.cooldownNs==y.cooldownNs &&
-        x.historyCapacity==y.historyCapacity;
+        x.historyCapacity==y.historyCapacity &&
+        x.segmentCapacity==y.segmentCapacity;
 }
 } // namespace
 

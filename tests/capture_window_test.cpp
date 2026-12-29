@@ -103,5 +103,21 @@ int main() {
     auto orderAbort=order.push(sample(6005,3));
     CHECK(orderAbort.has_value() && orderAbort->interrupted);
     CHECK(order.state()==CaptureState::Aborted && order.lastError().contains("倒退"));
+
+    // A long post-window is bounded independently from the pre-trigger ring.
+    CaptureRule boundedRule;
+    boundedRule.comparator=CaptureComparator::Above;
+    boundedRule.threshold=1;
+    boundedRule.postWindowNs=100;
+    boundedRule.historyCapacity=8;
+    boundedRule.segmentCapacity=2;
+    CaptureWindow boundedWindow(boundedRule);
+    CHECK(boundedWindow.arm());
+    CHECK(!boundedWindow.push(sample(7000,2)).has_value());
+    CHECK(boundedWindow.state()==CaptureState::PostTrigger);
+    CHECK(!boundedWindow.push(sample(7010,2)).has_value());
+    const auto bounded=boundedWindow.push(sample(7020,2));
+    CHECK(bounded && bounded->interrupted &&
+          bounded->reason=="条件段样本超过上限");
     return 0;
 }

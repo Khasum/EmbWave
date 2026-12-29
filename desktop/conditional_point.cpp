@@ -51,6 +51,7 @@ QByteArray encodeConditionalSegment(const ConditionalPointRule &rule,
         {"postWindowNs",nsText(capture.postWindowNs)},
         {"repeat",capture.repeat},{"cooldownNs",nsText(capture.cooldownNs)},
         {"historyCapacity",int(capture.historyCapacity)},
+        {"segmentCapacity",int(capture.segmentCapacity)},
         {"triggerNs",nsText(segment.triggerNs)},
         {"firstNs",nsText(segment.firstNs)},{"lastNs",nsText(segment.lastNs)},
         {"preWindowComplete",segment.preWindowComplete},
@@ -95,6 +96,11 @@ bool decodeConditionalSegment(const QByteArray &payload,
         const int capacity=object.value("historyCapacity").toInt(-1);
         if (capacity<=0 || capacity>65536) return fail("条件段缓存容量无效");
         capture.historyCapacity=capacity;
+    }
+    if (object.contains("segmentCapacity")) {
+        const int capacity=object.value("segmentCapacity").toInt(-1);
+        if (capacity<=0 || capacity>65536) return fail("条件段容量无效");
+        capture.segmentCapacity=capacity;
     }
     if (!readNs(object,"triggerNs",segment.triggerNs) ||
         !readNs(object,"firstNs",segment.firstNs) ||
@@ -211,11 +217,14 @@ bool ConditionalPointAdapter::ingest(const QByteArray &payload,QString *error) {
     const auto events=object.value("events").toArray();
     QList<CaptureSample> batch;
     batch.reserve(events.size());
+    quint64 priorNs=window_.lastDeviceNs();
     for (const auto &item:events) {
         const auto row=item.toArray();
         if (row.size()!=3) return fail(QStringLiteral("事件字段数量无效"));
         quint64 ns;
         if (!counter(row.at(0),ns) || !ns) return fail(QStringLiteral("事件时间无效"));
+        if (priorNs && ns<priorNs) return fail(QStringLiteral("事件时间倒退"));
+        priorNs=ns;
         const auto values=row.at(2).toArray();
         if (!row.at(2).isArray() || rule_.fieldIndex>=values.size())
             return fail(QStringLiteral("条件变量缺少值"));

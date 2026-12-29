@@ -100,7 +100,7 @@ bool ConditionCapture::arm(std::string *error) {
     previous_.reset();
     triggerNs_=postDeadlineNs_=lastTriggerNs_=0;
     historyBytes_=0;
-    conflicts_=ignoredCooldown_=completed_=triggerCount_=missingConditions_=0;
+    conflicts_=segmentConflicts_=ignoredCooldown_=completed_=triggerCount_=missingConditions_=0;
     lastError_.clear();
     armed_=true;
     state_=rule_.preWindowNs ? ConditionState::Warming : ConditionState::Waiting;
@@ -114,7 +114,7 @@ void ConditionCapture::reset() {
     previous_.reset();
     triggerNs_=postDeadlineNs_=lastTriggerNs_=0;
     historyBytes_=0;
-    conflicts_=ignoredCooldown_=completed_=triggerCount_=missingConditions_=0;
+    conflicts_=segmentConflicts_=ignoredCooldown_=completed_=triggerCount_=missingConditions_=0;
     lastError_.clear();
     state_=ConditionState::Idle;
 }
@@ -175,7 +175,7 @@ std::optional<ConditionSegment> ConditionCapture::complete(bool postComplete,
         (triggerNs_>=rule_.preWindowNs?triggerNs_-rule_.preWindowNs:0);
     segment.postWindowComplete=postComplete;
     segment.interrupted=interrupted;
-    segment.conflicts=conflicts_;
+    segment.conflicts=segmentConflicts_;
     for (const auto &sample:segment.samples)
         if (!sample.value || !std::isfinite(*sample.value)) ++segment.missingConditions;
     segment.reason=reason;
@@ -197,7 +197,7 @@ std::optional<ConditionSegment> ConditionCapture::push(const ConditionSample &sa
     if (!sample.deviceNs) {
         lastError_="条件样本时间无效";
         if (error) *error=lastError_;
-        return std::nullopt;
+        return abort(lastError_);
     }
     if (sample.payload.size()+sampleOverhead>rule_.historyBytes) {
         lastError_="条件样本超过缓存上限";
@@ -225,7 +225,10 @@ std::optional<ConditionSegment> ConditionCapture::push(const ConditionSample &sa
         active_.push_back(sample);
         if (sample.deviceNs>=postDeadlineNs_)
             return complete(true,false,"后窗完成");
-        if (hit) ++conflicts_;
+        if (hit) {
+            ++conflicts_;
+            ++segmentConflicts_;
+        }
         return std::nullopt;
     }
     if (state_!=ConditionState::Warming && state_!=ConditionState::Waiting)
@@ -237,6 +240,7 @@ std::optional<ConditionSegment> ConditionCapture::push(const ConditionSample &sa
     }
     ++triggerCount_;
     lastTriggerNs_=triggerNs_=sample.deviceNs;
+    segmentConflicts_=0;
     postDeadlineNs_=sample.deviceNs>std::numeric_limits<uint64_t>::max()-rule_.postWindowNs
         ?std::numeric_limits<uint64_t>::max():sample.deviceNs+rule_.postWindowNs;
     active_.clear();
@@ -282,6 +286,7 @@ std::string encodeConditionSegment(const ConditionSegment &segment) {
         ",\"repeat\":"+(rule.repeat?"true":"false")+
         ",\"cooldownNs\":"+jsonString(ns(rule.cooldownNs))+
         ",\"historyCapacity\":"+std::to_string(rule.historyCapacity)+
+        ",\"segmentCapacity\":"+std::to_string(rule.segmentCapacity)+
         ",\"triggerNs\":"+jsonString(ns(segment.triggerNs))+
         ",\"firstNs\":"+jsonString(ns(segment.firstNs))+
         ",\"lastNs\":"+jsonString(ns(segment.lastNs))+
