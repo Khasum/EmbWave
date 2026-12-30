@@ -25,9 +25,28 @@ tail -f build-wsl-m16-dw/m16-soak-24h-*/run.log
 
 只有 `summary.json` 中 `status` 为 `completed`、`elapsed_seconds` 不小于 86400、`frames` 为 86401、`skipped_intervals` 和 `dropped_snapshots` 都为 0，才计入 M16 24 小时验收。
 
+可以使用门禁脚本复核最终结果。
+
+```sh
+python3 tools/m16_soak_gate.py build-wsl-m16-dw/m16-soak-24h-20261229-150000/summary.json
+```
+
 ## 当前状态
 
-3 秒 smoke run 已通过，收到 4 帧且 `skipped_intervals`、`dropped_snapshots` 均为 0。此前两次 24 小时 WSL2 运行分别在约 135 秒和 92 秒时收到环境注入的 `SIGTERM`，summary 状态为 `interrupted`。当前仍有一轮使用含 `libdw` 的 collector 运行于 `build-wsl-m16-dw/m16-soak-24h-20261229-150000`，它尚未完成，不能将当前状态标记为通过。若本执行环境再次回收长时间子进程，必须在可保持 WSL2 进程运行的本机终端重新执行复现命令。
+3 秒 smoke run 已通过，收到 4 帧且 `skipped_intervals`、`dropped_snapshots` 均为 0。此前两次 24 小时 WSL2 运行分别在约 135 秒和 92 秒时收到环境注入的 `SIGTERM`，summary 状态为 `interrupted`，没有计入验收。本轮使用含 `libdw` 的 collector 运行了完整 24 小时，最终结果如下。
+
+| 字段 | 结果 |
+| --- | ---: |
+| `status` | `completed` |
+| `elapsed_seconds` | `86408.176` |
+| `frames` | `86401` |
+| `skipped_intervals` | `8` |
+| `dropped_snapshots` | `0` |
+| `sample_us_mean` | `5717.35` |
+| `cpu_pct_mean` | `0.56579` |
+| `rss_bytes_peak` | `4521984` |
+
+时长、帧数和丢快照条件通过，但零跳周期条件失败。`tools/m16_soak_gate.py` 因此返回 `blocked`，本轮不能计入 M16 24 小时正式验收。
 
 在可保持 WSL2 进程运行的本机终端中重新执行复现命令，完成后只接受 `summary.json` 的 `status=completed`、`elapsed_seconds >= 86400`、`frames=86401` 且跳周期和丢快照均为 0 的结果。
 

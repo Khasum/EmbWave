@@ -31,7 +31,7 @@ python tools/release_check.py --root . `
 - `skipped_intervals == 0`
 - `dropped_snapshots == 0`
 
-当前 M16 运行目录为 `build-wsl-m16-dw/m16-soak-24h-20261229-150000`，仍在运行，不能提前标记为通过。
+当前 M16 运行目录为 `build-wsl-m16-dw/m16-soak-24h-20261229-150000`，已完成并生成最终 `summary.json`。由于 `skipped_intervals=8`，严格门禁仍未通过。
 
 ## 真实 Perf 设备门禁
 
@@ -61,9 +61,9 @@ python3 tests/m16_perf_capability.py /path/to/embwave-collector
 | --- | --- |
 | x86_64 与 ARM64 `libdw` 能力一致 | 已通过 parity 和 `--require-libdw` 检查 |
 | x86_64 collector CTest | 已通过 24/24，包含 Watch 和 M15 组合故障矩阵 |
-| WSL2 24 小时长稳 | 运行中，尚未验收 |
+| WSL2 24 小时长稳 | 已完成 86408.176 秒、86401 帧，`dropped_snapshots=0`，但 `skipped_intervals=8`，严格零跳周期门禁失败 |
 | Orin 真实 Perf 事件流 | blocked，已完成阻断诊断和安全降级 |
-| M16 Windows 正式包 | 已生成并通过 125 文件清单、`portable_test.ps1` 和 `--require-libdw --package-dir` 检查，ZIP SHA-256 为 `f9b5c9dc92d8ebca8f7038019a270c4a033cefea26071c67d3c2947faa216200` |
+| M16 Windows 正式包 | 包校验已通过，ZIP SHA-256 为 `f9b5c9dc92d8ebca8f7038019a270c4a033cefea26071c67d3c2947faa216200`，但正式发布仍被 WSL2 零跳周期门禁阻断 |
 
 ## 发布阻断条件
 
