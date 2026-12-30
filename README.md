@@ -14,7 +14,7 @@ A Windows desktop monitor for embedded Linux devices with SSH deployment, live s
 
 **M15 稳定性与发布评审**　覆盖组合故障矩阵、WSL2 长稳、Orin 负载对照、依赖材料、Windows 便携包和升级兼容性检查。所有结果区分真实设备证据、环境受限的降级路径和待补测项。[M15 发布与验证记录](docs/m15-release.md) · [M15 组合故障矩阵](docs/m15-fault-matrix.md) · [M15 长稳与 Orin 负载对照](docs/m15-stability.md)
 
-**M16 正式发布与能力一致性**　x86_64 与 ARM64 collector 均要求包含 DWARF 局部变量能力，新增 24 小时 WSL2 长稳、真实 Perf 能力探针和正式发布门禁。[M16 发布与验证记录](docs/m16-release.md) · [libdw 能力一致性](docs/m16-libdw-parity.md) · [WSL2 24 小时长稳](docs/m16-stability.md) · [真实 Perf 设备验证](docs/m16-perf-device.md)
+**M16 正式发布与能力一致性**　x86_64 与 ARM64 collector 均要求包含 DWARF 局部变量能力，新增 24 小时 WSL2 长稳、真实 Perf 能力探针和正式发布门禁。[M16 发布与验证记录](docs/m16-release.md) · [libdw 能力一致性](docs/m16-libdw-parity.md) · [WSL2 24 小时长稳](docs/m16-stability.md) · [真实 Perf 设备验证](docs/m16-perf-device.md)。当前 24 小时运行已完成 86401 帧，但出现 8 次跳周期，严格正式发布门禁仍为阻断。
 
 **M11.5 采集扰动评估**　在 Jetson AGX Orin 和 WSL2 上对照独跑、单点、四点及每点 0、1、4、8 个变量。切换 1、5、10 kHz，查看处理时间、超期、丢失、CPU 和协议流量。[测试结果与复现](docs/m115-point-impact.md) · [离线交互图表](docs/m115/report.html)（下载后打开）
 
